@@ -69,7 +69,49 @@ const views = {
 };
 
 function tryOnView() {
-  return `<section class="workspace try-on-page"><span class="eyebrow">02 / Virtual try-on studio</span><h1>The fitting room,<br /><em>reimagined.</em></h1><p>See a considered look before you commit. Add a consenting adult’s photograph and one garment image to begin.</p><form class="try-on-form" id="try-on-form" novalidate><div class="upload-grid"><label class="upload-card" for="person-image"><span class="upload-label">01 / ADULT PHOTO</span><input id="person-image" name="person_image" type="file" accept="image/jpeg,image/png" required /><span class="upload-content"><span class="upload-icon">◌</span><strong>Choose a photograph</strong><small>JPEG or PNG / max 4 MB</small></span><span class="image-preview hidden"><img alt="Adult photo preview" /><span class="file-name"></span></span></label><label class="upload-card" for="garment-image"><span class="upload-label">02 / GARMENT</span><input id="garment-image" name="garment_image" type="file" accept="image/jpeg,image/png" required /><span class="upload-content"><span class="upload-icon">＋</span><strong>Choose a garment</strong><small>JPEG or PNG / max 4 MB</small></span><span class="image-preview hidden"><img alt="Garment preview" /><span class="file-name"></span></span></label></div><label class="consent-row"><input id="try-on-consent" name="consent" type="checkbox" value="true" /><span>I confirm that the photograph shows a consenting adult and that I have permission to use this image for a virtual try-on.</span></label><div class="try-on-actions"><button class="button try-on-button" id="try-on-submit" type="submit" disabled>Try on garment ↗</button><span class="status" id="try-on-status" role="status">Add both images and confirm consent to continue.</span></div></form><div class="try-on-result hidden" id="try-on-result" aria-live="polite"><span class="eyebrow">03 / Result</span><h2>Your look will appear here.</h2><p id="try-on-result-message">The provider response will be shown here once Clothsy is connected.</p><img id="try-on-result-image" class="result-image hidden" alt="Virtual try-on result" /></div></section>`;
+  return `<section class="workspace try-on-page">
+    <span class="eyebrow">02 / Virtual try-on studio</span>
+    <h1>The fitting room,<br /><em>reimagined.</em></h1>
+    <p>See a considered look before you commit. Add a consenting adult’s photograph and one garment image to begin.</p>
+    <form class="try-on-form" id="try-on-form" novalidate>
+      <div class="upload-grid">
+        <label class="upload-card" for="person-image">
+          <span class="upload-label">01 / ADULT PHOTO</span>
+          <input id="person-image" name="person_image" type="file" accept="image/jpeg,image/png" required />
+          <span class="upload-content"><span class="upload-icon">◌</span><strong>Choose a photograph</strong><small>JPEG or PNG / max 4 MB</small></span>
+          <span class="image-preview hidden"><img alt="Adult photo preview" /><span class="file-name"></span></span>
+        </label>
+        <label class="upload-card" for="garment-image">
+          <span class="upload-label">02 / GARMENT</span>
+          <input id="garment-image" name="garment_image" type="file" accept="image/jpeg,image/png" required />
+          <span class="upload-content"><span class="upload-icon">＋</span><strong>Choose a garment</strong><small>JPEG or PNG / max 4 MB</small></span>
+          <span class="image-preview hidden"><img alt="Garment preview" /><span class="file-name"></span></span>
+        </label>
+      </div>
+      <label class="consent-row">
+        <input id="try-on-consent" name="consent" type="checkbox" value="true" />
+        <span>I confirm that the photograph shows a consenting adult and that I have permission to use this image for a virtual try-on.</span>
+      </label>
+      <div class="try-on-actions">
+        <button class="button try-on-button" id="try-on-submit" type="submit" disabled>Try on garment ↗</button>
+        <span class="status" id="try-on-status" role="status">Add both images and confirm consent to continue.</span>
+      </div>
+    </form>
+    <div class="try-on-result" id="try-on-result" aria-live="polite">
+      <div class="try-on-result-heading">
+        <span class="eyebrow">03 / Result</span>
+        <span class="result-reference">VES / FITTING ROOM</span>
+      </div>
+      <h2>Your fitting preview.</h2>
+      <p id="try-on-result-message">Your result will appear here after you upload both images and start your fitting.</p>
+      <div class="try-on-result-placeholder" id="try-on-result-placeholder" aria-hidden="true">
+        <span class="result-orbit"></span>
+        <span class="result-figure"><i></i><b></b></span>
+        <small>RESULT PREVIEW</small>
+      </div>
+      <img id="try-on-result-image" class="result-image hidden" alt="Virtual try-on result" />
+    </div>
+  </section>`;
 }
 
 function stylistView() {
@@ -214,10 +256,12 @@ async function submitTryOn(form, submit, status) {
   const result = document.querySelector('#try-on-result');
   const resultMessage = document.querySelector('#try-on-result-message');
   const resultImage = document.querySelector('#try-on-result-image');
+  const resultPlaceholder = document.querySelector('#try-on-result-placeholder');
   submit.disabled = true;
   submit.textContent = 'Preparing your look…';
   status.textContent = 'Checking your images securely…';
   result.classList.add('hidden');
+  resultPlaceholder.classList.remove('hidden');
   resultImage.classList.add('hidden');
   resultImage.removeAttribute('src');
   try {
@@ -228,12 +272,14 @@ async function submitTryOn(form, submit, status) {
     resultMessage.textContent = 'Your virtual try-on is ready.';
     resultImage.src = data.result_url;
     resultImage.classList.remove('hidden');
+    resultPlaceholder.classList.add('hidden');
     result.classList.remove('hidden');
     status.textContent = 'Try-on complete.';
   } catch (error) {
     resultImage.classList.add('hidden');
     resultImage.removeAttribute('src');
     resultMessage.textContent = error.message || 'Something went wrong. Please try again.';
+    resultPlaceholder.classList.remove('hidden');
     result.classList.remove('hidden');
     status.textContent = 'We could not complete the try-on.';
   } finally { submit.disabled = false; submit.textContent = 'Try on garment ↗'; }
@@ -279,7 +325,26 @@ function setupWardrobe() {
   loadWardrobe();
 }
 
-function renderWardrobe() { const list = document.querySelector('#wardrobe-list'); const search = (document.querySelector('#wardrobe-search')?.value || '').trim().toLowerCase(); const filtered = wardrobeItems.filter(item => { const matchesSearch = !search || [item.name, item.category, item.color].some(value => String(value).toLowerCase().includes(search)); const matchesCategory = wardrobeCategory === 'all' || composerCategoryKey(item.category) === wardrobeCategory; return matchesSearch && matchesCategory; }); list.innerHTML = filtered.length ? filtered.map(item => `<article class="wardrobe-item">${item.image_url ? `<img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" />` : ''}<strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.category)} / ${escapeHtml(item.color)}</span><div class="wardrobe-item-actions"><button class="edit-wardrobe" data-id="${item.id}" type="button">Edit</button><button class="delete-wardrobe" data-id="${item.id}" type="button">Delete</button></div></article>`).join('') : `<div class="empty-wardrobe"><h3>${wardrobeItems.length ? 'No pieces match.' : 'Your archive is waiting for its first piece.'}</h3><p>${wardrobeItems.length ? 'Try another search or category.' : 'Add a garment above to begin.'}</p></div>`; list.querySelectorAll('.edit-wardrobe').forEach(button => button.addEventListener('click', () => startWardrobeEdit(Number(button.dataset.id)))); list.querySelectorAll('.delete-wardrobe').forEach(button => button.addEventListener('click', () => deleteWardrobeItem(Number(button.dataset.id)))); }
+function renderWardrobeImage(item) {
+  return item.image_url
+    ? `<img src="${escapeHtml(item.image_url)}" alt="${escapeHtml(item.name)}" loading="lazy" />`
+    : '<div class="wardrobe-image-placeholder" aria-hidden="true"><span>PIECE / ARCHIVE</span><span>IMAGE NOT ADDED</span></div>';
+}
+
+function renderWardrobe() {
+  const list = document.querySelector('#wardrobe-list');
+  const search = (document.querySelector('#wardrobe-search')?.value || '').trim().toLowerCase();
+  const filtered = wardrobeItems.filter(item => {
+    const matchesSearch = !search || [item.name, item.category, item.color].some(value => String(value).toLowerCase().includes(search));
+    const matchesCategory = wardrobeCategory === 'all' || composerCategoryKey(item.category) === wardrobeCategory;
+    return matchesSearch && matchesCategory;
+  });
+  list.innerHTML = filtered.length
+    ? filtered.map(item => `<article class="wardrobe-item">${renderWardrobeImage(item)}<strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.category)} / ${escapeHtml(item.color)}</span><div class="wardrobe-item-actions"><button class="edit-wardrobe" data-id="${item.id}" type="button">Edit</button><button class="delete-wardrobe" data-id="${item.id}" type="button">Delete</button></div></article>`).join('')
+    : `<div class="empty-wardrobe"><h3>${wardrobeItems.length ? 'No pieces match.' : 'Your archive is waiting for its first piece.'}</h3><p>${wardrobeItems.length ? 'Try another search or category.' : 'Add a garment above to begin.'}</p></div>`;
+  list.querySelectorAll('.edit-wardrobe').forEach(button => button.addEventListener('click', () => startWardrobeEdit(Number(button.dataset.id))));
+  list.querySelectorAll('.delete-wardrobe').forEach(button => button.addEventListener('click', () => deleteWardrobeItem(Number(button.dataset.id))));
+}
 
 async function loadWardrobe() { const status = document.querySelector('#wardrobe-status'); try { const response = await apiFetch('/api/wardrobe'); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not load your archive.'); wardrobeItems = data.items; renderWardrobe(); status.textContent = `${wardrobeItems.length} piece${wardrobeItems.length === 1 ? '' : 's'} in your archive`; } catch (error) { document.querySelector('#wardrobe-list').innerHTML = ''; status.textContent = error.message || 'Archive unavailable'; } }
 async function addWardrobeItem(event) { event.preventDefault(); const form = event.currentTarget; const status = document.querySelector('#wardrobe-status'); const payload = Object.fromEntries(new FormData(form)); status.textContent = 'Saving...'; try { const response = await apiFetch('/api/wardrobe', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this piece.'); form.reset(); status.textContent = 'Piece added.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not save this piece.'; } }
