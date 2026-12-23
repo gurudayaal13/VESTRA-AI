@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="VESTRA AI — personal style, shaped by your wardrobe." />
+    <meta name="theme-color" content="#090D18" />
+    <title>VESTRA AI — Personal style, reimagined</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700&family=Playfair+Display:ital,wght@0,500;0,600;1,500;1,600&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="announcement">
+      <span class="announcement-label"><span class="signal-dot" aria-hidden="true"></span> VESTRA / PERSONAL STYLE, REIMAGINED</span>
+      <span class="announcement-meta">A MORE CONSIDERED WAY TO GET DRESSED <span>—</span> 2026</span>
+    </div>
+    <header class="site-header">
+      <a class="wordmark" href="#home" aria-label="VESTRA home">VESTRA<span>AI</span></a>
+      <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-controls="primary-navigation" aria-expanded="false"><span></span><span></span></button>
+      <nav class="nav-links" id="primary-navigation" aria-label="Primary navigation">
+        <a href="#try-on">Virtual Try-On</a>
+        <a href="#wardrobe">Digital Wardrobe</a>
+        <a href="#stylist">AI Stylist</a>
+        <a href="#composer">Outfit Composer</a>
+      </nav>
+      <a class="header-cta" href="#try-on">Open the studio <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <main id="app" aria-live="polite"></main>
+
+    <footer class="site-footer">
+      <a class="wordmark" href="#home" aria-label="VESTRA home">VESTRA<span>AI</span></a>
+      <p>Personal style, considered.</p>
+      <small>© 2026 VESTRA AI <span>—</span> MADE FOR WHAT’S NEXT</small>
+    </footer>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

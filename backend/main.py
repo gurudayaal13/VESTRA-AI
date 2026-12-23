@@ -1,0 +1,438 @@
+"""FastAPI application for VESTRA AI."""
+
+from contextlib import asynccontextmanager
+from collections import deque
+import ipaddress
+import os
+from pathlib import Path
+import secrets
+import time
+from typing import Any, Literal
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from .services.clothsy import ClothsyError, ClothsyNotConfiguredError, ClothsyService
+from .database import (
+    create_favorite_outfit,
+    create_outfit,
+    create_wardrobe_item,
+    delete_outfit,
+    delete_wardrobe_item,
+    initialize_database,
+    list_favorite_outfits,
+    list_outfits,
+    list_wardrobe_items,
+    get_outfit,
+    update_outfit,
+    update_wardrobe_item,
+)
+from .stylist_engine import category_key, generate_recommendations
+
+
+FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend"
+MAX_IMAGE_BYTES = 4 * 1024 * 1024
+ALLOWED_IMAGE_TYPES = {
+    "image/jpeg": (b"\xff\xd8\xff",),
+    "image/png": (b"\x89PNG\r\n\x1a\n",),
+}
+TRYON_RATE_LIMIT = 5
+TRYON_RATE_WINDOW_SECONDS = 600
+_tryon_attempts: dict[str, deque[float]] = {}
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    initialize_database()
+    yield
+
+
+app = FastAPI(title="VESTRA AI API", version="0.1.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:8001", "http://localhost:8001"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+
+class WardrobeItemFields(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    category: str = Field(min_length=1, max_length=50)
+    color: str = Field(min_length=1, max_length=50)
+    image_url: str | None = Field(default=None, max_length=500)
+
+
+class WardrobeItemCreate(WardrobeItemFields):
+    pass
+
+
+class WardrobeItemUpdate(WardrobeItemFields):
+    pass
+
+
+class StylistPreferences(BaseModel):
+    occasion: Literal["everyday", "work", "evening", "weekend", "travel"]
+    style_preference: Literal["minimal", "classic", "relaxed", "statement", "romantic"]
+    colour_preference: Literal["any", "neutral", "monochrome", "warm", "cool", "contrast"]
+
+
+class FavoriteOutfitCreate(StylistPreferences):
+    item_ids: list[int] = Field(min_length=1, max_length=6)
+
+
+class OutfitCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    top_id: int | None = Field(default=None, gt=0)
+    bottom_id: int | None = Field(default=None, gt=0)
+    dress_id: int | None = Field(default=None, gt=0)
+    outerwear_id: int | None = Field(default=None, gt=0)
+    footwear_id: int | None = Field(default=None, gt=0)
+    accessory_id: int | None = Field(default=None, gt=0)
+
+
+class OutfitUpdate(OutfitCreate):
+    pass
+
+
+OUTFIT_SLOT_FIELDS = {
+    "top": "top_id",
+    "bottom": "bottom_id",
+    "dress": "dress_id",
+    "outerwear": "outerwear_id",
+    "footwear": "footwear_id",
+    "accessory": "accessory_id",
+}
+
+SAFE_CLOTHSY_ERROR_MESSAGES = {
+    "CLOTHSY_NOT_CONFIGURED": "Clothsy integration is not configured. Add CLOTHSY_API_KEY to the server environment.",
+    "CLOTHSY_TIMEOUT": "Clothsy request timed out.",
+    "CLOTHSY_REQUEST_FAILED": "Clothsy request failed.",
+    "CLOTHSY_HTTP_ERROR": "Clothsy request failed.",
+    "UNSUPPORTED_IMAGE": "Clothsy accepts JPEG or PNG images only.",
+    "IMAGE_TOO_LARGE": "Each image must be 4 MB or smaller.",
+    "CONSENT_REQUIRED": "Explicit adult consent is required before processing a photograph.",
+    "INVALID_IMAGE_RESPONSE": "Clothsy returned an invalid image response.",
+    "INVALID_TRYON_RESPONSE": "Clothsy returned an invalid try-on response.",
+    "TRYON_FAILED": "Clothsy could not complete the try-on.",
+    "INVALID_TRYON_STATUS": "Clothsy returned an invalid try-on status.",
+    "TRYON_TIMEOUT": "The try-on request exceeded its time limit.",
+    "INTERNAL_ERROR": "Clothsy request failed.",
+    "RATE_LIMITED": "Clothsy request failed.",
+    "UNAVAILABLE": "Clothsy request failed.",
+}
+SAFE_CLOTHSY_ERROR_CODES = set(SAFE_CLOTHSY_ERROR_MESSAGES) | {"CLOTHSY_ERROR"}
+
+
+def outfit_slots(payload: OutfitCreate) -> dict[str, int]:
+    return {
+        slot: getattr(payload, field)
+        for slot, field in OUTFIT_SLOT_FIELDS.items()
+        if getattr(payload, field) is not None
+    }
+
+
+def validate_outfit_slots(slots: dict[str, int]) -> None:
+    has_dress = "dress" in slots
+    has_top = "top" in slots
+    has_bottom = "bottom" in slots
+    if has_dress and (has_top or has_bottom):
+        raise HTTPException(status_code=422, detail="Choose a dress or a top-and-bottom combination.")
+    if not has_dress and not (has_top and has_bottom):
+        raise HTTPException(status_code=422, detail="Choose a dress or both a top and a bottom.")
+    if len(set(slots.values())) != len(slots):
+        raise HTTPException(status_code=422, detail="Select each garment only once.")
+    items = {item["id"]: item for item in list_wardrobe_items() if item["id"] in slots.values()}
+    missing_ids = sorted(set(slots.values()) - set(items))
+    if missing_ids:
+        raise HTTPException(status_code=404, detail=f"Wardrobe item {missing_ids[0]} no longer exists.")
+    for slot, item_id in slots.items():
+        if category_key(str(items[item_id]["category"])) != slot:
+            raise HTTPException(status_code=422, detail=f"The selected garment is not a valid {slot}.")
+
+
+def _is_local_demo_request(request: Request) -> bool:
+    client = request.client
+    if client is None:
+        return False
+    try:
+        client_ip = ipaddress.ip_address(client.host)
+    except ValueError:
+        return False
+    hostname = (request.url.hostname or "").strip("[]").lower()
+    try:
+        host_is_local = hostname == "localhost" or ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        host_is_local = hostname == "localhost"
+    forwarded = any(
+        request.headers.get(header)
+        for header in ("forwarded", "x-forwarded-for", "x-forwarded-host")
+    )
+    return client_ip.is_loopback and host_is_local and not forwarded
+
+
+def _authorize_try_on_request(request: Request) -> None:
+    configured_token = os.getenv("VESTRA_TRYON_TOKEN", "").strip()
+    if not configured_token and _is_local_demo_request(request):
+        return
+    if not configured_token:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "message": "Remote try-on access is disabled until the server token is configured.",
+                "code": "TRYON_AUTH_NOT_CONFIGURED",
+            },
+        )
+    authorization = request.headers.get("Authorization", "")
+    scheme, separator, supplied_token = authorization.partition(" ")
+    if (
+        not separator
+        or scheme.lower() != "bearer"
+        or not secrets.compare_digest(supplied_token, configured_token)
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail={"message": "A valid Bearer token is required for try-on requests.", "code": "TRYON_UNAUTHORIZED"},
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _enforce_try_on_rate_limit(request: Request) -> None:
+    client = request.client
+    client_key = client.host if client else "unknown"
+    now = time.monotonic()
+    cutoff = now - TRYON_RATE_WINDOW_SECONDS
+    for address, attempts in list(_tryon_attempts.items()):
+        while attempts and attempts[0] <= cutoff:
+            attempts.popleft()
+        if not attempts:
+            del _tryon_attempts[address]
+
+    attempts = _tryon_attempts.setdefault(client_key, deque())
+    if len(attempts) >= TRYON_RATE_LIMIT:
+        retry_after = max(1, int(TRYON_RATE_WINDOW_SECONDS - (now - attempts[0]) + 0.999))
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "message": "Too many try-on requests. Wait before starting another generation.",
+                "code": "TRYON_RATE_LIMITED",
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
+    attempts.append(now)
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "vestra-ai"}
+
+
+@app.get("/api/wardrobe")
+def get_wardrobe(
+    search: str | None = Query(default=None, max_length=100),
+    category: str | None = Query(default=None, max_length=50),
+) -> dict[str, list[dict]]:
+    return {"items": list_wardrobe_items(search=search, category=category)}
+
+
+@app.post("/api/wardrobe", status_code=201)
+def add_wardrobe_item(item: WardrobeItemCreate) -> dict:
+    return {"item": create_wardrobe_item(item.name, item.category, item.color, item.image_url)}
+
+
+@app.put("/api/wardrobe/{item_id}")
+def edit_wardrobe_item(item_id: int, item: WardrobeItemUpdate) -> dict:
+    updated = update_wardrobe_item(item_id, item.name, item.category, item.color, item.image_url)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="That wardrobe item does not exist.")
+    return {"item": updated}
+
+
+@app.delete("/api/wardrobe/{item_id}")
+def remove_wardrobe_item(item_id: int) -> dict[str, bool]:
+    if not delete_wardrobe_item(item_id):
+        raise HTTPException(status_code=404, detail="That wardrobe item does not exist.")
+    return {"deleted": True}
+
+
+@app.get("/api/outfits")
+def get_outfits() -> dict[str, list[dict[str, Any]]]:
+    return {"outfits": list_outfits()}
+
+
+@app.get("/api/outfits/{outfit_id}")
+def get_saved_outfit(outfit_id: int) -> dict[str, Any]:
+    outfit = get_outfit(outfit_id)
+    if outfit is None:
+        raise HTTPException(status_code=404, detail="That saved outfit does not exist.")
+    return {"outfit": outfit}
+
+
+@app.post("/api/outfits", status_code=201)
+def save_outfit(payload: OutfitCreate) -> dict[str, Any]:
+    slots = outfit_slots(payload)
+    validate_outfit_slots(slots)
+    return {"outfit": create_outfit(payload.name.strip(), slots)}
+
+
+@app.put("/api/outfits/{outfit_id}")
+def edit_saved_outfit(outfit_id: int, payload: OutfitUpdate) -> dict[str, Any]:
+    slots = outfit_slots(payload)
+    validate_outfit_slots(slots)
+    outfit = update_outfit(outfit_id, payload.name.strip(), slots)
+    if outfit is None:
+        raise HTTPException(status_code=404, detail="That saved outfit does not exist.")
+    return {"outfit": outfit}
+
+
+@app.delete("/api/outfits/{outfit_id}")
+def remove_saved_outfit(outfit_id: int) -> dict[str, bool]:
+    if not delete_outfit(outfit_id):
+        raise HTTPException(status_code=404, detail="That saved outfit does not exist.")
+    return {"deleted": True}
+
+
+@app.post("/api/stylist/recommendations")
+def get_stylist_recommendations(preferences: StylistPreferences) -> dict[str, Any]:
+    """Compose ranked looks from the wardrobe rows currently stored in SQLite."""
+
+    return generate_recommendations(
+        list_wardrobe_items(),
+        preferences.occasion,
+        preferences.style_preference,
+        preferences.colour_preference,
+    )
+
+
+@app.get("/api/stylist/favorites")
+def get_stylist_favorites() -> dict[str, list[dict[str, Any]]]:
+    return {"favorites": list_favorite_outfits()}
+
+
+@app.post("/api/stylist/favorites", status_code=201)
+def save_stylist_favorite(favorite: FavoriteOutfitCreate) -> dict[str, Any]:
+    """Save a server-recomputed recommendation made only from real wardrobe IDs."""
+
+    wardrobe_items = list_wardrobe_items()
+    recommendations = generate_recommendations(
+        wardrobe_items,
+        favorite.occasion,
+        favorite.style_preference,
+        favorite.colour_preference,
+    )["recommendations"]
+    requested_ids = sorted(set(favorite.item_ids))
+    selected = next(
+        (recommendation for recommendation in recommendations if recommendation["item_ids"] == requested_ids),
+        None,
+    )
+    if selected is None:
+        raise HTTPException(status_code=422, detail="That outfit is no longer available in your wardrobe.")
+
+    saved = create_favorite_outfit(
+        favorite.occasion,
+        favorite.style_preference,
+        favorite.colour_preference,
+        selected["title"],
+        selected["explanation"],
+        selected["item_ids"],
+        selected["items"],
+    )
+    return {"favorite": saved}
+
+
+async def read_valid_image(upload: UploadFile, field_name: str) -> bytes:
+    """Read and validate one user-provided JPEG or PNG upload."""
+
+    content_type = upload.content_type or ""
+    signatures = ALLOWED_IMAGE_TYPES.get(content_type)
+    if not signatures:
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field_name} must be a JPEG or PNG image.",
+        )
+
+    content = await upload.read(MAX_IMAGE_BYTES + 1)
+    if len(content) > MAX_IMAGE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{field_name} must be 4 MB or smaller.",
+        )
+    if not any(content.startswith(signature) for signature in signatures):
+        raise HTTPException(
+            status_code=422,
+            detail=f"{field_name} is not a valid {content_type.removeprefix('image/').upper()} image.",
+        )
+    return content
+
+
+@app.post("/api/try-on")
+async def try_on(
+    request: Request,
+    person_image: UploadFile = File(...),
+    garment_image: UploadFile = File(...),
+    consent: bool = Form(...),
+    title: str | None = Form(None),
+) -> dict[str, str]:
+    """Validate a try-on request and hand it to the isolated provider service."""
+
+    _authorize_try_on_request(request)
+    _enforce_try_on_rate_limit(request)
+    if not consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Consent from a consenting adult is required before trying on a garment.",
+        )
+
+    person_bytes = await read_valid_image(person_image, "The adult photo")
+    garment_bytes = await read_valid_image(garment_image, "The garment image")
+
+    try:
+        async with ClothsyService() as service:
+            result = await service.create_try_on(
+                person_image=person_bytes,
+                person_filename=person_image.filename or "person.jpg",
+                person_content_type=person_image.content_type or "image/jpeg",
+                garment_image=garment_bytes,
+                garment_filename=garment_image.filename or "garment.jpg",
+                garment_content_type=garment_image.content_type or "image/jpeg",
+                consent=consent,
+                title=title or garment_image.filename,
+            )
+    except ClothsyNotConfiguredError as error:
+        message = SAFE_CLOTHSY_ERROR_MESSAGES["CLOTHSY_NOT_CONFIGURED"]
+        raise HTTPException(status_code=error.status_code, detail={"message": message, "code": "CLOTHSY_NOT_CONFIGURED"}) from error
+    except ClothsyError as error:
+        code = error.code if error.code in SAFE_CLOTHSY_ERROR_CODES else "CLOTHSY_ERROR"
+        message = SAFE_CLOTHSY_ERROR_MESSAGES.get(code, "The try-on service could not process this request.")
+        headers = {"Retry-After": error.retry_after} if error.retry_after else None
+        raise HTTPException(status_code=error.status_code, detail={"message": message, "code": code}, headers=headers) from error
+
+    return {"result_url": result.result_url, "tryon_id": result.id}
+
+
+def frontend_file(path: str) -> FileResponse:
+    """Return an existing frontend file without changing API routing."""
+
+    requested = (FRONTEND_PATH / path).resolve()
+    if requested.parent != FRONTEND_PATH and FRONTEND_PATH not in requested.parents:
+        raise HTTPException(status_code=404, detail="Page not found")
+    if requested.is_file():
+        return FileResponse(requested)
+    return FileResponse(FRONTEND_PATH / "index.html")
+
+
+@app.get("/", include_in_schema=False)
+def serve_homepage() -> FileResponse:
+    """Serve the existing frontend homepage at the application root."""
+
+    return frontend_file("index.html")
+
+
+@app.get("/{path:path}", include_in_schema=False)
+def serve_frontend(path: str) -> FileResponse:
+    """Serve existing frontend assets while preserving client-side routes."""
+
+    return frontend_file(path)
