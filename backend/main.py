@@ -32,7 +32,11 @@ from .database import (
 from .stylist_engine import category_key, generate_recommendations
 
 
-FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend"
+SOURCE_FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend"
+BUILD_FRONTEND_PATH = SOURCE_FRONTEND_PATH / "dist"
+FRONTEND_PATH = (
+    BUILD_FRONTEND_PATH if BUILD_FRONTEND_PATH.is_dir() else SOURCE_FRONTEND_PATH
+)
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 ALLOWED_IMAGE_TYPES = {
     "image/jpeg": (b"\xff\xd8\xff",),
