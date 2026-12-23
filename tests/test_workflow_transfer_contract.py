@@ -36,6 +36,28 @@ class WorkflowTransferContractTests(unittest.TestCase):
         self.assertIn("contains removed", self.app_js)
         self.assertIn("location.hash = '#try-on'", self.app_js)
 
+    def test_saved_outfit_edit_and_delete_actions_are_wired(self) -> None:
+        self.assertEqual(self.app_js.count("async function loadSavedOutfits("), 1)
+        self.assertIn("async function loadComposerOutfit(outfitId)", self.app_js)
+        self.assertIn("async function deleteComposerOutfit(outfitId)", self.app_js)
+
+        load_function = self.app_js.split("async function loadSavedOutfits(", 1)[1].split(
+            "\nasync function loadComposerOutfit(", 1
+        )[0]
+        for selector in (
+            ".load-composer-outfit",
+            ".try-on-composer-outfit",
+            ".delete-composer-outfit",
+        ):
+            self.assertIn(f"querySelectorAll('{selector}')", load_function)
+
+        delete_function = self.app_js.split("async function deleteComposerOutfit(", 1)[1].split(
+            "\nasync function transferSavedOutfit(", 1
+        )[0]
+        self.assertIn("method: 'DELETE'", delete_function)
+        self.assertIn("await loadSavedOutfits(composerRoot)", delete_function)
+        self.assertIn("const method = composerEditingId ? 'PUT' : 'POST'", self.app_js)
+
     def test_try_on_allows_garment_selection_and_handles_missing_images(self) -> None:
         self.assertIn("try-on-garment-choice", self.app_js)
         self.assertIn("image missing", self.app_js)

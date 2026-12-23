@@ -358,9 +358,92 @@ function resetComposer() { composerEditingId = null; composerSlots = { top: null
 async function saveComposerOutfit(event) { event.preventDefault(); const status = document.querySelector('#composer-status'); if (!composerComplete()) { status.textContent = 'Choose a dress, or a top and a bottom, before saving.'; return; } const form = event.currentTarget; const payload = { name: form.elements.name.value, ...composerSlotIds() }; const method = composerEditingId ? 'PUT' : 'POST'; const path = composerEditingId ? `/api/outfits/${composerEditingId}` : '/api/outfits'; status.textContent = 'Saving outfit…'; try { const response = await apiFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this outfit.'); composerEditingId = data.outfit.id; status.textContent = 'Outfit saved.'; await loadSavedOutfits(); } catch (error) { status.textContent = error.message || 'Could not save this outfit.'; } }
 
 function renderSavedOutfit(outfit) { const items = composerSlotDefinitions.map(([slot, label]) => outfit.slots[slot]?.item ? `<div class="saved-outfit-item"><span>${label}</span><strong>${escapeHtml(outfit.slots[slot].item.name)}</strong></div>` : `<div class="saved-outfit-item missing"><span>${label}</span><strong>${outfit.slots[slot]?.item_id ? 'Garment removed' : 'Not selected'}</strong></div>`).join(''); return `<article class="outfit-card saved-card"><div class="outfit-card-top"><span class="card-number">SAVED OUTFIT</span></div><h3>${escapeHtml(outfit.name)}</h3><div class="saved-outfit-items">${items}</div><div class="saved-outfit-actions"><button class="load-composer-outfit" data-id="${outfit.id}" type="button">Edit outfit</button><button class="try-on-composer-outfit" data-id="${outfit.id}" type="button">Try This Outfit</button><button class="delete-composer-outfit" data-id="${outfit.id}" type="button">Delete</button></div></article>`; }
-async function loadSavedOutfits(composerRoot = document.querySelector('.composer-page')) { const list = composerRoot?.querySelector('#saved-outfits-list'); if (!list) return; try { const response = await apiFetch('/api/outfits'); const data = await response.json(); if (!composerRoot.isConnected) return; if (!response.ok) throw new Error(data.detail || 'Could not load saved outfits.'); list.innerHTML = data.outfits.length ? data.outfits.map(renderSavedOutfit).join('') : '<p class="status">No saved outfits yet.</p>'; list.querySelectorAll('.load-composer-outfit').forEach(button => button.addEventListener('click', () => loadComposerOutfit(Number(button.dataset.id)))); list.querySelectorAll('.try-on-composer-outfit').forEach(button => button.addEventListener('click', () => transferSavedOutfit(Number(button.dataset.id)))); } catch (error) { if (composerRoot.isConnected) list.innerHTML = `<p class="status">${escapeHtml(error.message || 'Saved outfits unavailable.')}</p>`; } }
-async function loadComposerOutfit(outfitId) { const response = await apiFetch(`/api/outfits/${outfitId}`); const data = await response.json(); if (!response.ok) { document.querySelector('#composer-status').textContent = apiErrorMessage(data, 'Could not load that outfit.'); return; } const outfit = data.outfit; const missingSlots = composerSlotDefinitions.filter(([slot]) => outfit.slots[slot]?.item_id && !outfit.slots[slot]?.item).map(([, label]) => label.toLowerCase()); composerEditingId = outfit.id; composerPreferences = null; composerSlots = Object.fromEntries(composerSlotDefinitions.map(([slot]) => [slot, outfit.slots[slot]?.item || null])); document.querySelector('#composer-save-form').elements.name.value = outfit.name; renderComposer(); document.querySelector('#composer-status').textContent = missingSlots.length ? `Saved outfit loaded, but ${missingSlots.join(', ')} ${missingSlots.length === 1 ? 'garment was' : 'garments were'} removed. Choose replacements before saving or trying it on.` : 'Saved outfit loaded for editing.'; }
-async function deleteSavedOutfit(outfitId) { if (!window.confirm('Delete this saved outfit?')) return; const response = await apiFetch(`/api/outfits/${outfitId}`, { method: 'DELETE' }); const data = await response.json(); document.querySelector('#composer-status').textContent = response.ok ? 'Saved outfit deleted.' : (data.detail || 'Could not delete this outfit.'); if (response.ok) await loadSavedOutfits(); }
+async function loadSavedOutfits(composerRoot = document.querySelector('.composer-page')) {
+  const list = composerRoot?.querySelector('#saved-outfits-list');
+  if (!list) return;
+
+  try {
+    const response = await apiFetch('/api/outfits');
+    const data = await response.json();
+
+    if (!composerRoot.isConnected) return;
+    if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not load saved outfits.'));
+
+    list.innerHTML = data.outfits.length
+      ? data.outfits.map(renderSavedOutfit).join('')
+      : '<p class="status">No saved outfits yet.</p>';
+
+    list.querySelectorAll('.load-composer-outfit').forEach(button => {
+      button.addEventListener('click', () => loadComposerOutfit(Number(button.dataset.id)));
+    });
+    list.querySelectorAll('.try-on-composer-outfit').forEach(button => {
+      button.addEventListener('click', () => transferSavedOutfit(Number(button.dataset.id)));
+    });
+    list.querySelectorAll('.delete-composer-outfit').forEach(button => {
+      button.addEventListener('click', () => deleteComposerOutfit(Number(button.dataset.id)));
+    });
+  } catch (error) {
+    if (composerRoot.isConnected) {
+      list.innerHTML = `<p class="status">${escapeHtml(error.message || 'Saved outfits unavailable.')}</p>`;
+    }
+  }
+}
+
+async function loadComposerOutfit(outfitId) {
+  const composerRoot = document.querySelector('.composer-page');
+  if (!composerRoot) return;
+  const status = composerRoot.querySelector('#composer-status');
+
+  status.textContent = 'Loading the saved outfit…';
+  try {
+    const response = await apiFetch(`/api/outfits/${outfitId}`);
+    const data = await response.json();
+    if (!composerRoot.isConnected) return;
+    if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not load that outfit.'));
+
+    const outfit = data.outfit;
+    const missingSlots = composerSlotDefinitions
+      .filter(([slot]) => outfit.slots[slot]?.item_id && !outfit.slots[slot]?.item)
+      .map(([, label]) => label.toLowerCase());
+    composerEditingId = outfit.id;
+    composerPreferences = null;
+    composerSlots = Object.fromEntries(
+      composerSlotDefinitions.map(([slot]) => [slot, outfit.slots[slot]?.item || null]),
+    );
+    composerRoot.querySelector('#composer-save-form').elements.name.value = outfit.name;
+    renderComposer();
+    status.textContent = missingSlots.length
+      ? `Saved outfit loaded, but ${missingSlots.join(', ')} ${missingSlots.length === 1 ? 'garment was' : 'garments were'} removed. Choose replacements before saving or trying it on.`
+      : 'Saved outfit loaded for editing.';
+  } catch (error) {
+    if (composerRoot.isConnected) status.textContent = error.message || 'Could not load that outfit.';
+  }
+}
+
+async function deleteComposerOutfit(outfitId) {
+  if (!window.confirm('Delete this saved outfit?')) return;
+  const composerRoot = document.querySelector('.composer-page');
+  if (!composerRoot) return;
+  const status = composerRoot.querySelector('#composer-status');
+
+  status.textContent = 'Deleting saved outfit…';
+  try {
+    const response = await apiFetch(`/api/outfits/${outfitId}`, { method: 'DELETE' });
+    const data = await response.json();
+    if (!composerRoot.isConnected) return;
+    if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not delete this outfit.'));
+
+    const wasEditingDeletedOutfit = composerEditingId === outfitId;
+    if (wasEditingDeletedOutfit) composerEditingId = null;
+    status.textContent = wasEditingDeletedOutfit
+      ? 'Saved outfit deleted. Current selections will save as a new outfit.'
+      : 'Saved outfit deleted.';
+    await loadSavedOutfits(composerRoot);
+  } catch (error) {
+    if (composerRoot.isConnected) status.textContent = error.message || 'Could not delete this outfit.';
+  }
+}
+
 async function transferSavedOutfit(outfitId) { const status = document.querySelector('#composer-status'); status.textContent = 'Loading the saved outfit…'; try { const response = await apiFetch(`/api/outfits/${outfitId}`); const data = await response.json(); if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not load that saved outfit.')); const outfit = data.outfit; const items = composerSlotDefinitions.map(([slot, label]) => ({ slot, label, record: outfit.slots[slot] })).filter(entry => entry.record?.item).map(entry => ({ id: entry.record.item.id, slot: entry.slot, category: entry.record.item.category, name: entry.record.item.name, color: entry.record.item.color, image_url: entry.record.item.image_url || null })); const missing = composerSlotDefinitions.filter(([slot]) => outfit.slots[slot]?.item_id && !outfit.slots[slot]?.item).map(([, label]) => label.toLowerCase()); const hasBase = Boolean(outfit.slots.dress?.item || (outfit.slots.top?.item && outfit.slots.bottom?.item)); if (!hasBase || missing.length) { status.textContent = missing.length ? `This saved outfit contains removed ${missing.join(', ')}. Reopen it in Composer and replace them first.` : 'This saved outfit is incomplete. Add a dress or a top and bottom in Composer before trying it on.'; return; } sessionStorage.setItem('vestra-tryon-outfit', JSON.stringify({ id: outfit.id, name: outfit.name, items, selected_garment_id: null })); location.hash = '#try-on'; } catch (error) { status.textContent = error.message || 'Could not prepare this saved outfit for Try-On.'; } }
 function sendComposerToTryOn() { if (!composerComplete()) { document.querySelector('#composer-status').textContent = 'Choose a dress, or a top and a bottom, before trying this outfit on.'; return; } const items = Object.entries(composerSlots).filter(([, item]) => item).map(([slot, item]) => ({ id: item.id, slot, category: item.category, name: item.name, color: item.color, image_url: item.image_url || null })); sessionStorage.setItem('vestra-tryon-outfit', JSON.stringify({ name: document.querySelector('#composer-save-form').elements.name.value.trim() || 'Composed outfit', items, selected_garment_id: null })); location.hash = '#try-on'; }
 
