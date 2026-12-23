@@ -72,6 +72,8 @@ def _executemany(
 ) -> Any:
     if _is_postgres():
         query = query.replace("?", "%s")
+        with connection.cursor() as cursor:
+            return cursor.executemany(query, parameters)
 
     return connection.executemany(query, parameters)
 
