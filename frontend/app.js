@@ -1,3 +1,8 @@
+import { createAuthClient } from '@neon/auth';
+
+const NEON_AUTH_URL = import.meta.env.VITE_NEON_AUTH_URL || '';
+const authClient = NEON_AUTH_URL ? createAuthClient(NEON_AUTH_URL) : null;
+
 const app = document.querySelector('#app');
 const nav = document.querySelector('.nav-links');
 const menuToggle = document.querySelector('.menu-toggle');
@@ -12,13 +17,56 @@ let composerItems = [];
 let composerSlots = { top: null, bottom: null, dress: null, outerwear: null, footwear: null, accessory: null };
 let composerEditingId = null;
 let composerPreferences = null;
+let currentUser = null;
+let authMode = 'signin';
+let authReady = false;
 
-async function apiFetch(path, options) {
-  try {
-    return await fetch(`${API_ORIGIN}${path}`, options);
-  } catch (error) {
-    throw new Error(`VESTRA could not reach the FastAPI server at ${API_ORIGIN || 'this origin'}. Start the backend and try again.`);
+async function readCurrentSession() {
+  if (!authClient) {
+    currentUser = null;
+    return;
   }
+  try {
+    const { data, error } = await authClient.getSession();
+    if (error) throw error;
+    currentUser = data?.user || null;
+  } catch {
+    currentUser = null;
+  }
+}
+
+async function getAccessToken() {
+  if (!authClient) throw new Error('Account sign-in is not configured yet. Please try again later.');
+  const { data, error } = await authClient.token();
+  if (error || !data?.token) {
+    currentUser = null;
+    updateAccountLink();
+    throw new Error('Your session has expired. Sign in again to continue.');
+  }
+  return data.token;
+}
+
+async function apiFetch(path, options = {}) {
+  try {
+    const headers = new Headers(options.headers || {});
+    if (path !== '/api/health') {
+      const token = await getAccessToken();
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    return await fetch(`${API_ORIGIN}${path}`, { ...options, headers });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(`VESTRA could not reach the FastAPI server at ${API_ORIGIN || 'this origin'}. Start the backend and try again.`);
+    }
+    throw error;
+  }
+}
+
+function updateAccountLink() {
+  const link = document.querySelector('#account-link');
+  if (!link) return;
+  link.textContent = currentUser ? (currentUser.name || 'My account') : 'Sign in';
+  link.setAttribute('aria-label', currentUser ? 'Open account settings' : 'Sign in to VESTRA');
 }
 
 function apiErrorMessage(data, fallback) {
@@ -66,6 +114,16 @@ async function runWithButtonLoading(button, label, action) {
   }
 }
 
+function accountView() {
+  if (currentUser) {
+    return `<section class="workspace account-page"><span class="eyebrow">YOUR VESTRA PROFILE</span><h1>Your style,<br /><em>your space.</em></h1><p>Your wardrobe, saved looks and favourites are linked to this account and can be opened from your other devices.</p><div class="workspace-panel account-panel"><span class="eyebrow">SIGNED IN</span><h3>${escapeHtml(currentUser.name || 'VESTRA member')}</h3><p>${escapeHtml(currentUser.email || '')}</p><button class="button button-secondary" id="sign-out-button" type="button">Sign out</button></div></section>`;
+  }
+  const signingUp = authMode === 'signup';
+  return `<section class="workspace account-page"><span class="eyebrow">YOUR PERSONAL STYLE ACCOUNT</span><h1>Make it<br /><em>personal.</em></h1><p>Sign in to keep your wardrobe, outfits and favourites private and available across your devices.</p><div class="workspace-panel account-panel"><div class="account-tabs"><button type="button" class="account-tab ${!signingUp ? 'active' : ''}" data-auth-mode="signin">Sign in</button><button type="button" class="account-tab ${signingUp ? 'active' : ''}" data-auth-mode="signup">Create account</button></div><form id="account-form" class="account-form">${signingUp ? '<label>Your name<input name="name" type="text" maxlength="80" autocomplete="name" required /></label>' : ''}<label>Email address<input name="email" type="email" maxlength="254" autocomplete="email" required /></label><label>Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="${signingUp ? 'new-password' : 'current-password'}" required /></label><button class="button" type="submit">${signingUp ? 'Create account ↗' : 'Sign in ↗'}</button><p class="status" id="account-status" role="status">${NEON_AUTH_URL ? 'Your account is protected by VESTRA and Neon Auth.' : 'Account sign-in is not configured on this preview yet.'}</p></form></div></section>`;
+}
+
+const protectedRoutes = new Set(['try-on', 'wardrobe', 'stylist', 'composer']);
+
 const views = {
   home: () => `
     <section class="hero" id="home">
@@ -101,6 +159,7 @@ const views = {
       </div>
       <div class="platform-note"><span>NO INVENTED INVENTORY</span><span>EVERY LOOK STARTS WITH YOUR OWN PIECES <span aria-hidden="true">↗</span></span></div>
     </section>`,
+  account: accountView,
   'try-on': tryOnView,
   stylist: stylistView,
   composer: composerView,
@@ -169,7 +228,12 @@ function workspace(label, title, description, status, action) {
 function currentRoute() { return location.hash.replace('#', '') || 'home'; }
 
 function render() {
-  const route = currentRoute();
+  if (!authReady) return;
+  const requestedRoute = currentRoute();
+  const route = protectedRoutes.has(requestedRoute) && !currentUser ? 'account' : requestedRoute;
+  if (route === 'account' && protectedRoutes.has(requestedRoute)) {
+    sessionStorage.setItem('vestra-pending-route', requestedRoute);
+  }
   app.innerHTML = (views[route] || views.home)();
   app.querySelector(':scope > section')?.classList.add('page-enter');
   if (initialLoader && !initialLoader.classList.contains('is-leaving')) {
@@ -183,10 +247,66 @@ function render() {
     if (link.getAttribute('href') === `#${route}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  updateAccountLink();
+  if (route === 'account') setupAccount();
   if (route === 'wardrobe') setupWardrobe();
   if (route === 'try-on') setupTryOn();
   if (route === 'stylist') setupStylist();
   if (route === 'composer') setupComposer();
+}
+
+function setupAccount() {
+  const form = document.querySelector('#account-form');
+  const signOutButton = document.querySelector('#sign-out-button');
+  document.querySelectorAll('[data-auth-mode]').forEach(button => {
+    button.addEventListener('click', () => {
+      authMode = button.dataset.authMode;
+      render();
+    });
+  });
+  if (signOutButton) {
+    signOutButton.addEventListener('click', async () => {
+      signOutButton.disabled = true;
+      try {
+        await authClient.signOut();
+        currentUser = null;
+        sessionStorage.removeItem('vestra-pending-route');
+        location.hash = '#account';
+        render();
+      } catch {
+        signOutButton.disabled = false;
+      }
+    });
+  }
+  if (!form) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = document.querySelector('#account-status');
+    const submit = form.querySelector('button[type="submit"]');
+    const restore = beginButtonLoading(submit, authMode === 'signup' ? 'Creating account…' : 'Signing in…');
+    status.textContent = authMode === 'signup' ? 'Creating your secure account…' : 'Signing you in…';
+    try {
+      if (!authClient) throw new Error('Account sign-in is not configured on this preview yet.');
+      const values = Object.fromEntries(new FormData(form));
+      const result = authMode === 'signup'
+        ? await authClient.signUp.email({ name: values.name, email: values.email, password: values.password })
+        : await authClient.signIn.email({ email: values.email, password: values.password });
+      if (result.error) throw new Error(result.error.message || 'Authentication failed. Please check your details.');
+      await readCurrentSession();
+      if (!currentUser) {
+        status.textContent = 'Check your email to finish verification, then sign in.';
+        return;
+      }
+      const pending = sessionStorage.getItem('vestra-pending-route') || 'home';
+      sessionStorage.removeItem('vestra-pending-route');
+      location.hash = `#${pending}`;
+      render();
+    } catch (error) {
+      status.textContent = error.message || 'Could not complete account sign-in.';
+    } finally {
+      restore();
+    }
+  });
 }
 
 function setupStylist() {
@@ -608,4 +728,14 @@ function sendComposerToTryOn() { if (!composerComplete()) { document.querySelect
 
 function renderRecommendations(recommendations) { const list = document.querySelector('#outfit-list'); if (!recommendations.length) { legacyRenderRecommendations(recommendations); return; } list.innerHTML = recommendations.map((recommendation, index) => `<article class="outfit-card"><div class="outfit-card-top"><span class="card-number">LOOK ${String(index + 1).padStart(2, '0')}</span><span class="outfit-score">RULE SCORE ${recommendation.score}</span></div><h3>${escapeHtml(recommendation.title)}</h3><div class="outfit-items">${recommendation.items.map(renderOutfitItem).join('')}</div><p class="outfit-explanation"><span>WHY IT WORKS</span>${escapeHtml(recommendation.explanation)}</p><div class="recommendation-actions"><button class="save-outfit" data-recommendation-index="${index}" type="button">Save favourite ♡</button><button class="compose-recommendation" data-recommendation-index="${index}" type="button">Open in Composer</button></div></article>`).join(''); list.querySelectorAll('.save-outfit').forEach(button => button.addEventListener('click', () => saveFavorite(Number(button.dataset.recommendationIndex), button))); list.querySelectorAll('.compose-recommendation').forEach(button => button.addEventListener('click', () => { const form = document.querySelector('#stylist-form'); sessionStorage.setItem('vestra-composer-recommendation', JSON.stringify({ item_ids: recommendations[Number(button.dataset.recommendationIndex)].item_ids, preferences: Object.fromEntries(new FormData(form)) })); location.hash = '#composer'; })); }
 
-render();
+async function initializeVestra() {
+  await readCurrentSession();
+  authReady = true;
+  render();
+}
+
+window.addEventListener('vestra:auth-updated', () => {
+  readCurrentSession().finally(render);
+});
+
+initializeVestra();
