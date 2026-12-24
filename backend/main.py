@@ -5,8 +5,11 @@ from collections import deque
 import ipaddress
 import os
 from pathlib import Path
+import re
 import secrets
 import time
+
+import httpx
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
@@ -227,6 +230,10 @@ def _is_same_origin_request(request: Request) -> bool:
 
 
 def _authorize_try_on_request(request: Request) -> None:
+    # When Neon Auth is configured, its signed user JWT is the required access
+    # credential (verified by require_user immediately after this check).
+    if os.getenv("NEON_AUTH_BASE_URL", "").strip():
+        return
     configured_token = os.getenv("VESTRA_TRYON_TOKEN", "").strip()
     if not configured_token and _is_local_demo_request(request):
         return
@@ -471,6 +478,91 @@ async def try_on(
         raise HTTPException(status_code=error.status_code, detail={"message": message, "code": code}, headers=headers) from error
 
     return {"result_url": result.result_url, "tryon_id": result.id}
+
+
+AUTH_PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+async def proxy_neon_auth(request: Request, auth_path: str = "") -> Response:
+    """Reverse-proxy Managed Better Auth through VESTRA's own origin.
+
+    This keeps the browser session cookie first-party on the VESTRA domain.
+    Neon credentials and signing keys remain server-side.
+    """
+    auth_base_url = os.getenv("NEON_AUTH_BASE_URL", "").strip().rstrip("/")
+    if not auth_base_url:
+        raise HTTPException(status_code=503, detail="Account authentication is not configured.")
+
+    segments = auth_path.split("/") if auth_path else []
+    if any(segment in {".", ".."} or "\\" in segment for segment in segments):
+        raise HTTPException(status_code=400, detail="Invalid authentication path.")
+
+    target_url = f"{auth_base_url}/{auth_path}" if auth_path else auth_base_url
+    if request.url.query:
+        target_url = f"{target_url}?{request.url.query}"
+
+    hop_by_hop = {
+        "host", "content-length", "connection", "keep-alive",
+        "proxy-authenticate", "proxy-authorization", "te",
+        "trailers", "transfer-encoding", "upgrade", "accept-encoding",
+    }
+    headers = {
+        key: value
+        for key, value in request.headers.items()
+        if key.lower() not in hop_by_hop
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=5.0), follow_redirects=False) as client:
+            upstream = await client.request(
+                request.method,
+                target_url,
+                headers=headers,
+                content=await request.body(),
+            )
+    except httpx.HTTPError as error:
+        raise HTTPException(
+            status_code=502,
+            detail="The account service is temporarily unavailable. Please try again.",
+        ) from error
+
+    # Strip the Neon host-only domain attribute so the browser stores the
+    # session cookie for VESTRA. Re-map a Neon auth-path cookie to the proxy path.
+    response_headers: list[tuple[bytes, bytes]] = []
+    skipped = {
+        b"content-length", b"content-encoding", b"transfer-encoding",
+        b"connection", b"keep-alive", b"proxy-authenticate",
+        b"proxy-authorization", b"te", b"trailers", b"upgrade",
+    }
+    for key, value in upstream.headers.raw:
+        lower_key = key.lower()
+        if lower_key in skipped:
+            continue
+        if lower_key == b"set-cookie":
+            cookie = value.decode("latin-1")
+            cookie = re.sub(r";\\s*domain=[^;]+", "", cookie, flags=re.IGNORECASE)
+            cookie = re.sub(
+                r";\\s*path=/[^;]*neondb/auth[^;]*",
+                "; Path=/api/auth",
+                cookie,
+                flags=re.IGNORECASE,
+            )
+            value = cookie.encode("latin-1")
+        response_headers.append((key, value))
+
+    response = Response(content=upstream.content, status_code=upstream.status_code)
+    response.raw_headers = response_headers
+    return response
+
+
+@app.api_route("/api/auth", methods=AUTH_PROXY_METHODS, include_in_schema=False)
+async def neon_auth_proxy_root(request: Request) -> Response:
+    return await proxy_neon_auth(request)
+
+
+@app.api_route("/api/auth/{auth_path:path}", methods=AUTH_PROXY_METHODS, include_in_schema=False)
+async def neon_auth_proxy(request: Request, auth_path: str) -> Response:
+    return await proxy_neon_auth(request, auth_path)
 
 
 def frontend_file(path: str) -> FileResponse:
