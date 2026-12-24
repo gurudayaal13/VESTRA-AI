@@ -124,6 +124,55 @@ class ClothsyApiTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"]["code"], "CLOTHSY_NOT_CONFIGURED")
         self.assertNotIn("unit-test-token", response.text)
 
+    def test_render_public_url_is_used_when_proxy_terminates_tls(self) -> None:
+        proxy_client = TestClient(
+            app,
+            base_url="http://vestra.internal",
+            client=("203.0.113.10", 50000),
+        )
+        service = FailingClothsyService(ClothsyNotConfiguredError())
+        environment = {
+            "VESTRA_TRYON_TOKEN": "unit-test-token",
+            "RENDER_EXTERNAL_URL": "https://vestra.example",
+        }
+        try:
+            with patch.dict("os.environ", environment):
+                with patch("backend.main.ClothsyService", return_value=service):
+                    response = self.post_try_on(
+                        proxy_client,
+                        {"Origin": "https://vestra.example"},
+                    )
+        finally:
+            proxy_client.close()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "CLOTHSY_NOT_CONFIGURED")
+
+    def test_explicit_public_origin_overrides_render_default(self) -> None:
+        proxy_client = TestClient(
+            app,
+            base_url="http://vestra.internal",
+            client=("203.0.113.10", 50000),
+        )
+        service = FailingClothsyService(ClothsyNotConfiguredError())
+        environment = {
+            "VESTRA_TRYON_TOKEN": "unit-test-token",
+            "RENDER_EXTERNAL_URL": "https://vestra.example",
+            "VESTRA_PUBLIC_ORIGIN": "https://custom.vestra.example",
+        }
+        try:
+            with patch.dict("os.environ", environment):
+                with patch("backend.main.ClothsyService", return_value=service):
+                    response = self.post_try_on(
+                        proxy_client,
+                        {"Origin": "https://custom.vestra.example"},
+                    )
+        finally:
+            proxy_client.close()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "CLOTHSY_NOT_CONFIGURED")
+
     def test_cross_origin_browser_request_still_requires_bearer_token(self) -> None:
         browser_client = TestClient(
             app,
