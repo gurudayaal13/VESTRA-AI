@@ -7,6 +7,14 @@ class WorkflowTransferContractTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.app_js = (Path(__file__).parents[1] / "frontend" / "app.js").read_text(encoding="utf-8")
 
+    def test_starter_closet_is_promised_and_illustrations_are_bundled(self) -> None:
+        self.assertIn("12 sample garments", self.app_js)
+        self.assertIn("4 saved outfits", self.app_js)
+        self.assertIn("This is a demo starter closet, not a claim about what you own", self.app_js)
+        assets = Path(__file__).parents[1] / "frontend" / "public" / "starter-wardrobe"
+        self.assertEqual(len(list(assets.glob("*.svg"))), 12)
+        self.assertIn("starter_kit?.created", self.app_js)
+
     def test_stylist_transfer_keeps_real_ids_and_preferences(self) -> None:
         self.assertIn("item_ids: recommendations[Number(button.dataset.recommendationIndex)].item_ids", self.app_js)
         self.assertIn("preferences: Object.fromEntries(new FormData(form))", self.app_js)
@@ -70,6 +78,13 @@ class WorkflowTransferContractTests(unittest.TestCase):
     def test_cross_origin_composer_methods_are_allowed(self) -> None:
         main_py = Path(__file__).parents[1].joinpath("backend", "main.py").read_text(encoding="utf-8")
         self.assertIn('allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]', main_py)
+
+
+    def test_frontend_uses_neon_auth_and_guards_private_routes(self) -> None:
+        self.assertIn("createAuthClient", self.app_js)
+        self.assertIn("authClient.token()", self.app_js)
+        self.assertIn("Authorization", self.app_js)
+        self.assertIn("protectedRoutes = new Set(['try-on', 'wardrobe', 'stylist', 'composer'])", self.app_js)
 
 
 if __name__ == "__main__":

@@ -1,86 +1,125 @@
 # VESTRA AI
 
-VESTRA AI is a premium fashion-tech foundation for HackTheFashion Global '26. It combines an editorial frontend with a small FastAPI + SQLite backend, ready for a future Clothsy AI Virtual Try-On integration.
+VESTRA AI is a personal fashion platform that brings together a digital wardrobe, a rule-based personal stylist, an outfit composer, and Clothsy AI virtual try-on.
 
 ## Project structure
 
 ```text
 VESTRA-AI/
 ├── backend/
-│   ├── __init__.py
+│   ├── auth.py
 │   ├── database.py
 │   ├── main.py
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── services/
 ├── frontend/
 │   ├── app.js
 │   ├── index.html
 │   └── styles.css
+├── tests/
 ├── assets/
-│   └── README.md
-├── .gitignore
 └── README.md
 ```
+
+## How private accounts work
+
+VESTRA uses Neon Managed Better Auth for email/password sign-up and sign-in. The browser talks to the auth service through the same-origin `/api/auth` proxy on VESTRA, so the session cookie remains first-party. The backend verifies Neon-issued EdDSA JWTs against the branch's JWKS endpoint before reading or changing private data.
+
+Every wardrobe garment, saved outfit, and stylist favourite is scoped to the authenticated user's Neon Auth ID. The backend never accepts an owner ID from the browser. Requests without a valid account token receive HTTP 401, and one user's records are not returned or mutable by another user.
+
+The account UI is available from the header. Try-on, wardrobe, stylist, and composer routes require sign-in. Sign-out clears the Neon Auth session.
 
 ## Run locally
 
 1. Create and activate a virtual environment:
 
-   ```bash
+   ```powershell
    python -m venv .venv
-   # macOS/Linux
-   source .venv/bin/activate
-   # Windows PowerShell
-   .venv\Scripts\Activate.ps1
+   .\.venv\Scripts\Activate.ps1
    ```
 
-2. Install the backend dependencies:
+2. Install backend and frontend dependencies:
 
-   ```bash
+   ```powershell
    pip install -r backend/requirements.txt
+   npm ci
    ```
 
-3. Ensure the root `.env` contains the already-configured `CLOTHSY_API_KEY`, then start the application from the repository root:
+3. Configure the backend environment. Copy `.env.example` to `.env`, then set:
+   - `DATABASE_URL`: a PostgreSQL connection URL for the Neon branch used by this environment (omit it to use local SQLite for database-only unit tests).
+   - `NEON_AUTH_BASE_URL`: the branch's Neon Auth base URL.
+   - `NEON_AUTH_JWKS_URL`: the same branch's JWKS URL.
+   - `CLOTHSY_API_KEY`: the server-side Clothsy credential for virtual try-on.
+   - `VESTRA_LEGACY_OWNER_ID`: optional one-time migration setting described below.
 
-   ```bash
-   .\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+   Keep all environment files and secret values out of Git and out of browser code.
+
+4. Start the FastAPI backend in one terminal:
+
+   ```powershell
+   python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
    ```
 
-4. Open http://127.0.0.1:8000.
+5. Start the Vite frontend in another terminal:
 
-The backend serves the frontend and exposes `/api/health`, `/api/wardrobe`, the validated `/api/try-on` boundary, and the rule-based stylist endpoints `/api/stylist/recommendations` and `/api/stylist/favorites`.
+   ```powershell
+   npm run dev -- --host 127.0.0.1
+   ```
 
-Virtual Try-On now has a server-only Clothsy adapter in `backend/services/clothsy.py`. It follows Clothsy's documented REST flow: upload the adult photo and garment to `POST /api/v1/images`, start `POST /api/v1/tryons` with the returned image IDs, `consent: true`, a garment title, and an idempotency key, then poll `GET /api/v1/tryons/{id}` until a `resultUrl` is returned. The API key is read from `.env` and is never sent to frontend JavaScript. Without `CLOTHSY_API_KEY`, the endpoint returns a clear configuration response without making a provider request.
+6. Open the Vite URL shown in the terminal (normally `http://127.0.0.1:5173`). Vite proxies `/api` requests to the local FastAPI server.
 
-The AI Stylist uses only real SQLite wardrobe rows. It ranks combinations by occasion, style preference, and colour palette, and returns a useful setup message when the archive cannot form a complete look.
+## Ready-made starter closet
 
-The application uses Clothsy's documented API base URL internally; no `CLOTHSY_API_URL` setting is required. Keep `CLOTHSY_API_KEY` in the root `.env` or server environment only. The key is never sent to frontend JavaScript.
+Every new account receives a private starter collection the first time it opens the wardrobe, stylist, or composer:
+- 12 editable sample garments covering tops, bottoms, a dress, outerwear, footwear, and accessories.
+- 4 pre-saved complete outfits that appear in the Outfit Composer immediately.
+- Bundled SVG illustrations, so the starter collection does not depend on third-party image hosts.
 
-## Try-On access protection
+The starter kit is provisioned once per account in a single database transaction. A versioned owner marker prevents duplicates and prevents deleted sample items from silently returning. Each account receives its own records; one person's edits do not affect another person's starter closet. The pieces are clearly labelled as sample/demo inventory and should not be mistaken for items the user owns. Existing accounts that already have their own data are not overwritten with demo content.
 
-For the hosted, same-origin VESTRA frontend, the backend accepts a /api/try-on request when the browser's Origin matches the configured public origin. On Render, the app uses Render's RENDER_EXTERNAL_URL (or RENDER_EXTERNAL_HOSTNAME) rather than the internal HTTP URL behind Render's TLS-terminating proxy. Set VESTRA_PUBLIC_ORIGIN to an exact origin such as https://your-custom-domain.example when using a custom domain. This lets the browser use the try-on form without receiving VESTRA_TRYON_TOKEN. The token and CLOTHSY_API_KEY remain server-side. Local loopback demonstrations can leave VESTRA_TRYON_TOKEN unset.
+## Existing shared wardrobe data
 
-**Security note:** exact-Origin validation is a browser same-origin/CSRF boundary, not user authentication. A non-browser client can forge an Origin header, so this public demo endpoint should be treated as publicly callable. Do not regard the static token as protection against automated abuse once same-origin browser access is enabled. The backend retains a basic limit of five try-on submissions per source IP in ten minutes, but it is in-memory and per process; a production launch should add a shared rate limiter and real user/session authentication or an edge challenge before exposing paid image-generation capacity.
+The old app stored records without an owner. The owner-column migration preserves those rows but deliberately leaves them unassigned, so they are not exposed to any newly registered account by default.
 
-Never add VESTRA_TRYON_TOKEN or CLOTHSY_API_KEY to frontend source or commit either secret. If you need a private API client, non-same-origin requests can continue using Authorization: Bearer <token>.
+To transfer the old shared records to the intended first account:
+1. Create that account and sign in.
+2. Obtain that account's Neon Auth user ID from the trusted `neon_auth.users_sync` table or the Auth dashboard.
+3. Set `VESTRA_LEGACY_OWNER_ID` to that exact ID on the backend, restart once so the migration assigns currently unowned garments, outfits, and favourites, then remove the variable.
+4. Verify the records appear only in that account before inviting other users.
 
-A complete Clothsy workflow has a 240-second overall deadline. An ambiguous timeout during try-on creation is not automatically retried, to avoid starting a duplicate generation.
+Do not guess the owner ID or assign old shared records to every new user. The migration must be performed once for the person who owns the existing shared archive.
 
-To run the local demo from the project root:
+## Virtual Try-On
+
+The Clothsy adapter runs only on the backend. The API validates JPEG/PNG uploads and explicit adult consent before sending data to Clothsy. The provider key is never sent to frontend JavaScript. The hosted try-on endpoint is limited by the existing per-IP request limiter; this is only baseline abuse protection, not a complete production anti-abuse system.
+
+Use only photographs of consenting adults for try-on. Do not upload a minor's photograph.
+
+## Verification
+
+Run the automated backend suite, frontend syntax check, and production build from the repository root:
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-Run the automated tests and JavaScript syntax check from the project root:
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover
+python -m unittest discover -v
 node --check frontend\app.js
+npm ci
+npm run build
 ```
 
-## Next foundation milestones
+The test suite includes owner-isolation tests and checks that private API endpoints reject requests without a valid session. The GitHub Actions workflow runs these checks for pull requests.
 
-- Add authentication and user-scoped wardrobe records.
-- Define the Clothsy integration contract behind a backend service boundary.
-- Add upload validation and secure object storage before connecting a provider.
-- Add automated API and browser tests.
+## Deployment configuration
+
+Before deploying the account-enabled version to Render, configure the production Neon branch's Managed Better Auth and set these backend environment variables in Render:
+- `NEON_AUTH_BASE_URL`
+- `NEON_AUTH_JWKS_URL`
+- `DATABASE_URL` pointing at the same production Neon branch
+- `CLOTHSY_API_KEY`
+
+The production VESTRA origin must be added to Neon Auth's trusted domains. Use a separate Neon branch and separate Render preview environment for testing; do not point a production deployment at a preview branch. Use custom SMTP and enable email verification before opening public sign-ups at production scale.
+
+For local development, add the exact Vite origin (including port) to the corresponding Neon Auth branch's trusted domains. The project uses the backend as a same-origin auth proxy to avoid third-party-cookie restrictions.
+
+## Data and privacy notes
+
+Account isolation applies to the database-backed wardrobe, outfit, and stylist-favourite features. Try-on images are processed by the configured provider under its terms; the frontend does not store uploaded photos as wardrobe records. Provide users with a privacy notice and a way to request account/data deletion before a broad public launch.

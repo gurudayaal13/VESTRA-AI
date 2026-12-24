@@ -1,3 +1,9 @@
+import { createAuthClient } from '@neon/auth';
+
+// Reverse-proxy Managed Better Auth through the VESTRA origin so its
+// HttpOnly session cookie remains first-party in the browser.
+const authClient = createAuthClient(`${window.location.origin}/api/auth`);
+
 const app = document.querySelector('#app');
 const nav = document.querySelector('.nav-links');
 const menuToggle = document.querySelector('.menu-toggle');
@@ -12,13 +18,56 @@ let composerItems = [];
 let composerSlots = { top: null, bottom: null, dress: null, outerwear: null, footwear: null, accessory: null };
 let composerEditingId = null;
 let composerPreferences = null;
+let currentUser = null;
+let authMode = 'signin';
+let authReady = false;
 
-async function apiFetch(path, options) {
-  try {
-    return await fetch(`${API_ORIGIN}${path}`, options);
-  } catch (error) {
-    throw new Error(`VESTRA could not reach the FastAPI server at ${API_ORIGIN || 'this origin'}. Start the backend and try again.`);
+async function readCurrentSession() {
+  if (!authClient) {
+    currentUser = null;
+    return;
   }
+  try {
+    const { data, error } = await authClient.getSession();
+    if (error) throw error;
+    currentUser = data?.user || null;
+  } catch {
+    currentUser = null;
+  }
+}
+
+async function getAccessToken() {
+  if (!authClient) throw new Error('Account sign-in is not configured yet. Please try again later.');
+  const { data, error } = await authClient.token();
+  if (error || !data?.token) {
+    currentUser = null;
+    updateAccountLink();
+    throw new Error('Your session has expired. Sign in again to continue.');
+  }
+  return data.token;
+}
+
+async function apiFetch(path, options = {}) {
+  try {
+    const headers = new Headers(options.headers || {});
+    if (path !== '/api/health') {
+      const token = await getAccessToken();
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    return await fetch(`${API_ORIGIN}${path}`, { ...options, headers });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(`VESTRA could not reach the FastAPI server at ${API_ORIGIN || 'this origin'}. Start the backend and try again.`);
+    }
+    throw error;
+  }
+}
+
+function updateAccountLink() {
+  const link = document.querySelector('#account-link');
+  if (!link) return;
+  link.textContent = currentUser ? (currentUser.name || 'My account') : 'Sign in';
+  link.setAttribute('aria-label', currentUser ? 'Open account settings' : 'Sign in to VESTRA');
 }
 
 function apiErrorMessage(data, fallback) {
@@ -66,6 +115,16 @@ async function runWithButtonLoading(button, label, action) {
   }
 }
 
+function accountView() {
+  if (currentUser) {
+    return `<section class="workspace account-page"><span class="eyebrow">YOUR VESTRA PROFILE</span><h1>Your style,<br /><em>your space.</em></h1><p>Your wardrobe, saved looks and favourites are linked to this account and can be opened from your other devices.</p><div class="workspace-panel account-panel"><span class="eyebrow">SIGNED IN</span><h3>${escapeHtml(currentUser.name || 'VESTRA member')}</h3><p>${escapeHtml(currentUser.email || '')}</p><button class="button button-secondary" id="sign-out-button" type="button">Sign out</button></div></section>`;
+  }
+  const signingUp = authMode === 'signup';
+  return `<section class="workspace account-page"><span class="eyebrow">YOUR PERSONAL STYLE ACCOUNT</span><h1>Make it<br /><em>personal.</em></h1><p>Create an account once and start with a ready-made closet: 12 sample garments and 4 saved outfits. Edit them, remove them or add your own whenever you like. Your changes stay private and sync across your devices.</p><div class="workspace-panel account-panel"><div class="account-tabs"><button type="button" class="account-tab ${!signingUp ? 'active' : ''}" data-auth-mode="signin">Sign in</button><button type="button" class="account-tab ${signingUp ? 'active' : ''}" data-auth-mode="signup">Create account</button></div><form id="account-form" class="account-form">${signingUp ? '<label>Your name<input name="name" type="text" maxlength="80" autocomplete="name" required /></label>' : ''}<label>Email address<input name="email" type="email" maxlength="254" autocomplete="email" required /></label><label>Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="${signingUp ? 'new-password' : 'current-password'}" required /></label><button class="button" type="submit">${signingUp ? 'Create account ↗' : 'Sign in ↗'}</button><p class="status" id="account-status" role="status">Secure sign-in keeps your wardrobe private across devices.</p></form></div></section>`;
+}
+
+const protectedRoutes = new Set(['try-on', 'wardrobe', 'stylist', 'composer']);
+
 const views = {
   home: () => `
     <section class="hero" id="home">
@@ -99,12 +158,13 @@ const views = {
         <a class="feature-card" href="#stylist"><span class="feature-icon" aria-hidden="true">✳</span><span class="card-number">03 / DIRECTION</span><p>Compose looks from the pieces you own.</p><h3>Personal<br />Stylist</h3><span class="feature-link" aria-hidden="true">Find a direction ↗</span></a>
         <a class="feature-card" href="#composer"><span class="feature-icon" aria-hidden="true">＋</span><span class="card-number">04 / COMPOSITION</span><p>Build, save and revisit your combinations.</p><h3>Outfit<br />Composer</h3><span class="feature-link" aria-hidden="true">Compose a look ↗</span></a>
       </div>
-      <div class="platform-note"><span>NO INVENTED INVENTORY</span><span>EVERY LOOK STARTS WITH YOUR OWN PIECES <span aria-hidden="true">↗</span></span></div>
+      <div class="platform-note"><span>STARTER CLOSET INCLUDED</span><span>12 SAMPLE PIECES · 4 READY-MADE LOOKS <span aria-hidden="true">↗</span></span></div>
     </section>`,
+  account: accountView,
   'try-on': tryOnView,
   stylist: stylistView,
   composer: composerView,
-  wardrobe: () => `<section class="workspace"><span class="eyebrow">04 / Your archive</span><h1>Digital<br /><em>wardrobe.</em></h1><p>Keep your most-loved pieces in one considered place. Add a piece below to see the frontend-to-backend connection in action.</p><div class="workspace-panel"><h3>Add a wardrobe piece</h3><form id="wardrobe-form"><input name="name" placeholder="Piece name" required maxlength="100" /><select name="category"><option>Outerwear</option><option>Top</option><option>Bottom</option><option>Dress</option><option>Accessory</option><option>Footwear</option></select><input name="color" placeholder="Colour" required maxlength="50" /><input name="image_url" placeholder="Image URL (optional)" maxlength="500" /><button class="button" type="submit">Add piece</button></form><div class="status" id="wardrobe-status">Loading your archive…</div><div class="wardrobe-list" id="wardrobe-list"></div></div></section>`
+  wardrobe: () => `<section class="workspace"><span class="eyebrow">04 / Your archive</span><h1>Digital<br /><em>wardrobe.</em></h1><p>Start styling right away with a ready-made collection. Make it yours by editing, removing or adding pieces from your own closet.</p><div class="starter-kit-banner"><span class="eyebrow">READY FROM DAY ONE</span><strong>12 sample garments · 4 saved looks</strong><p>This is a demo starter closet, not a claim about what you own. Personalise it whenever you are ready.</p></div><div class="workspace-panel"><h3>Add your own piece</h3><form id="wardrobe-form"><input name="name" placeholder="Piece name" required maxlength="100" /><select name="category"><option>Outerwear</option><option>Top</option><option>Bottom</option><option>Dress</option><option>Accessory</option><option>Footwear</option></select><input name="color" placeholder="Colour" required maxlength="50" /><input name="image_url" placeholder="Image URL (optional)" maxlength="500" /><button class="button" type="submit">Add piece</button></form><div class="status" id="wardrobe-status">Loading your archive…</div><div class="wardrobe-list" id="wardrobe-list"></div></div></section>`
 };
 
 function tryOnView() {
@@ -169,7 +229,12 @@ function workspace(label, title, description, status, action) {
 function currentRoute() { return location.hash.replace('#', '') || 'home'; }
 
 function render() {
-  const route = currentRoute();
+  if (!authReady) return;
+  const requestedRoute = currentRoute();
+  const route = protectedRoutes.has(requestedRoute) && !currentUser ? 'account' : requestedRoute;
+  if (route === 'account' && protectedRoutes.has(requestedRoute)) {
+    sessionStorage.setItem('vestra-pending-route', requestedRoute);
+  }
   app.innerHTML = (views[route] || views.home)();
   app.querySelector(':scope > section')?.classList.add('page-enter');
   if (initialLoader && !initialLoader.classList.contains('is-leaving')) {
@@ -183,10 +248,66 @@ function render() {
     if (link.getAttribute('href') === `#${route}`) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   });
+  updateAccountLink();
+  if (route === 'account') setupAccount();
   if (route === 'wardrobe') setupWardrobe();
   if (route === 'try-on') setupTryOn();
   if (route === 'stylist') setupStylist();
   if (route === 'composer') setupComposer();
+}
+
+function setupAccount() {
+  const form = document.querySelector('#account-form');
+  const signOutButton = document.querySelector('#sign-out-button');
+  document.querySelectorAll('[data-auth-mode]').forEach(button => {
+    button.addEventListener('click', () => {
+      authMode = button.dataset.authMode;
+      render();
+    });
+  });
+  if (signOutButton) {
+    signOutButton.addEventListener('click', async () => {
+      signOutButton.disabled = true;
+      try {
+        await authClient.signOut();
+        currentUser = null;
+        sessionStorage.removeItem('vestra-pending-route');
+        location.hash = '#account';
+        render();
+      } catch {
+        signOutButton.disabled = false;
+      }
+    });
+  }
+  if (!form) return;
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const status = document.querySelector('#account-status');
+    const submit = form.querySelector('button[type="submit"]');
+    const restore = beginButtonLoading(submit, authMode === 'signup' ? 'Creating account…' : 'Signing in…');
+    status.textContent = authMode === 'signup' ? 'Creating your secure account…' : 'Signing you in…';
+    try {
+      if (!authClient) throw new Error('Account sign-in is not configured on this preview yet.');
+      const values = Object.fromEntries(new FormData(form));
+      const result = authMode === 'signup'
+        ? await authClient.signUp.email({ name: values.name, email: values.email, password: values.password })
+        : await authClient.signIn.email({ email: values.email, password: values.password });
+      if (result.error) throw new Error(result.error.message || 'Authentication failed. Please check your details.');
+      await readCurrentSession();
+      if (!currentUser) {
+        status.textContent = 'Check your email to finish verification, then sign in.';
+        return;
+      }
+      const pending = sessionStorage.getItem('vestra-pending-route') || 'home';
+      sessionStorage.removeItem('vestra-pending-route');
+      location.hash = `#${pending}`;
+      render();
+    } catch (error) {
+      status.textContent = error.message || 'Could not complete account sign-in.';
+    } finally {
+      restore();
+    }
+  });
 }
 
 function setupStylist() {
@@ -440,7 +561,7 @@ function renderWardrobe() {
   list.querySelectorAll('.delete-wardrobe').forEach(button => button.addEventListener('click', () => deleteWardrobeItem(Number(button.dataset.id), button)));
 }
 
-async function loadWardrobe() { const status = document.querySelector('#wardrobe-status'); try { const response = await apiFetch('/api/wardrobe'); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not load your archive.'); wardrobeItems = data.items; renderWardrobe(); status.textContent = `${wardrobeItems.length} piece${wardrobeItems.length === 1 ? '' : 's'} in your archive`; } catch (error) { document.querySelector('#wardrobe-list').innerHTML = ''; status.textContent = error.message || 'Archive unavailable'; } }
+async function loadWardrobe() { const status = document.querySelector('#wardrobe-status'); try { const response = await apiFetch('/api/wardrobe'); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not load your archive.'); wardrobeItems = data.items; renderWardrobe(); status.textContent = data.starter_kit?.created ? 'Your starter closet is ready: 12 sample garments and 4 saved looks are waiting in Composer.' : `${wardrobeItems.length} piece${wardrobeItems.length === 1 ? '' : 's'} in your archive`; } catch (error) { document.querySelector('#wardrobe-list').innerHTML = ''; status.textContent = error.message || 'Archive unavailable'; } }
 async function addWardrobeItem(event) { event.preventDefault(); const form = event.currentTarget; const restoreButton = beginFormSubmission(form, 'Saving piece…'); if (!restoreButton) return; const status = document.querySelector('#wardrobe-status'); const payload = Object.fromEntries(new FormData(form)); status.textContent = 'Saving...'; try { const response = await apiFetch('/api/wardrobe', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this piece.'); form.reset(); status.textContent = 'Piece added.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not save this piece.'; } finally { restoreButton(); } }
 function startWardrobeEdit(itemId) { const item = wardrobeItems.find(entry => entry.id === itemId); if (!item) return; const form = document.querySelector('#wardrobe-edit-form'); form.dataset.itemId = String(itemId); form.elements.name.value = item.name; form.elements.category.value = item.category; form.elements.color.value = item.color; form.elements.image_url.value = item.image_url || ''; form.classList.remove('hidden'); form.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 function cancelWardrobeEdit() { document.querySelector('#wardrobe-edit-form').classList.add('hidden'); }
@@ -448,7 +569,7 @@ async function saveWardrobeEdit(event) { event.preventDefault(); const form = ev
 async function deleteWardrobeItem(itemId, button) { const item = wardrobeItems.find(entry => entry.id === itemId); if (!item || !window.confirm(`Delete "${item.name}" from your wardrobe?`)) return; if (button.dataset.loading === 'true') return; const restoreButton = beginButtonLoading(button, 'Removing…'); const status = document.querySelector('#wardrobe-status'); status.textContent = 'Removing...'; try { const response = await apiFetch(`/api/wardrobe/${itemId}`, { method:'DELETE' }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not delete this piece.'); status.textContent = 'Piece removed.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not delete this piece.'; } finally { restoreButton(); } }
 
 function composerView() {
-  return `<section class="workspace composer-page"><span class="eyebrow">05 / Outfit composer</span><h1>Make it<br /><em>yours.</em></h1><p>Compose a complete look from the garments already in your archive. Every selection is a real wardrobe item.</p><div class="composer-layout"><div class="composer-builder"><div class="section-head"><h2>Build<br /><em>your look.</em></h2><p id="composer-status">Loading your wardrobe…</p></div><div id="composer-preferences" class="composer-preferences hidden" aria-live="polite"></div><div id="composer-slots" class="composer-slots"></div><div class="composer-actions"><button class="button" id="composer-reset" type="button">Reset outfit</button><button class="button button-secondary" id="composer-try-on" type="button">Try This Outfit ↗</button></div><form id="composer-save-form" class="composer-save-form"><input name="name" placeholder="Name this outfit" maxlength="100" required /><button class="button" type="submit">Save outfit</button></form></div><aside class="composer-preview"><span class="eyebrow">Live preview</span><div id="composer-preview" class="preview-stack"></div></aside></div><section class="saved-outfits"><div class="section-head"><h2>Saved<br /><em>outfits.</em></h2><p>Return to the looks you have composed.</p></div><div id="saved-outfits-list" class="outfit-grid"><p class="status">Loading saved outfits…</p></div></section></section>`;
+  return `<section class="workspace composer-page"><span class="eyebrow">05 / Outfit composer</span><h1>Make it<br /><em>yours.</em></h1><p>Four ready-made looks are already saved for you. Start from one, mix the sample pieces or build a new combination with your own garments.</p><div class="composer-layout"><div class="composer-builder"><div class="section-head"><h2>Build<br /><em>your look.</em></h2><p id="composer-status">Loading your wardrobe…</p></div><div id="composer-preferences" class="composer-preferences hidden" aria-live="polite"></div><div id="composer-slots" class="composer-slots"></div><div class="composer-actions"><button class="button" id="composer-reset" type="button">Reset outfit</button><button class="button button-secondary" id="composer-try-on" type="button">Try This Outfit ↗</button></div><form id="composer-save-form" class="composer-save-form"><input name="name" placeholder="Name this outfit" maxlength="100" required /><button class="button" type="submit">Save outfit</button></form></div><aside class="composer-preview"><span class="eyebrow">Live preview</span><div id="composer-preview" class="preview-stack"></div></aside></div><section class="saved-outfits"><div class="section-head"><h2>Saved<br /><em>outfits.</em></h2><p>Return to the looks you have composed.</p></div><div id="saved-outfits-list" class="outfit-grid"><p class="status">Loading saved outfits…</p></div></section></section>`;
 }
 
 const composerSlotDefinitions = [
@@ -485,7 +606,7 @@ async function setupComposer() {
       sessionStorage.removeItem('vestra-composer-recommendation');
       status.textContent = composerPreferences ? 'Stylist recommendation loaded with your selected direction.' : 'Stylist recommendation loaded. Refine it as you like.';
       renderComposerPreferences();
-    } else { status.textContent = composerItems.length ? 'Select a dress, or one top and one bottom to begin.' : 'Your wardrobe is empty. Add garments before composing.'; }
+    } else { status.textContent = data.starter_kit?.created ? 'Your starter closet is loaded. Choose a sample piece to build a look.' : (composerItems.length ? 'Select a dress, or one top and one bottom to begin.' : 'Your wardrobe is empty. Add garments before composing.'); }
     renderComposer();
     await loadSavedOutfits(composerRoot);
   } catch (error) {
@@ -608,4 +729,14 @@ function sendComposerToTryOn() { if (!composerComplete()) { document.querySelect
 
 function renderRecommendations(recommendations) { const list = document.querySelector('#outfit-list'); if (!recommendations.length) { legacyRenderRecommendations(recommendations); return; } list.innerHTML = recommendations.map((recommendation, index) => `<article class="outfit-card"><div class="outfit-card-top"><span class="card-number">LOOK ${String(index + 1).padStart(2, '0')}</span><span class="outfit-score">RULE SCORE ${recommendation.score}</span></div><h3>${escapeHtml(recommendation.title)}</h3><div class="outfit-items">${recommendation.items.map(renderOutfitItem).join('')}</div><p class="outfit-explanation"><span>WHY IT WORKS</span>${escapeHtml(recommendation.explanation)}</p><div class="recommendation-actions"><button class="save-outfit" data-recommendation-index="${index}" type="button">Save favourite ♡</button><button class="compose-recommendation" data-recommendation-index="${index}" type="button">Open in Composer</button></div></article>`).join(''); list.querySelectorAll('.save-outfit').forEach(button => button.addEventListener('click', () => saveFavorite(Number(button.dataset.recommendationIndex), button))); list.querySelectorAll('.compose-recommendation').forEach(button => button.addEventListener('click', () => { const form = document.querySelector('#stylist-form'); sessionStorage.setItem('vestra-composer-recommendation', JSON.stringify({ item_ids: recommendations[Number(button.dataset.recommendationIndex)].item_ids, preferences: Object.fromEntries(new FormData(form)) })); location.hash = '#composer'; })); }
 
-render();
+async function initializeVestra() {
+  await readCurrentSession();
+  authReady = true;
+  render();
+}
+
+window.addEventListener('vestra:auth-updated', () => {
+  readCurrentSession().finally(render);
+});
+
+initializeVestra();
