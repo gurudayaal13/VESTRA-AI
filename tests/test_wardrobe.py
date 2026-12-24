@@ -37,6 +37,21 @@ class WardrobeDatabaseTests(unittest.TestCase):
         self.assertEqual(len(database.list_wardrobe_items(search="outerwear")), 1)
         self.assertEqual(len(database.list_wardrobe_items(search="ivory")), 1)
 
+    def test_wardrobe_records_are_isolated_by_owner(self) -> None:
+        alice_item = database.create_wardrobe_item("Alice Shirt", "Top", "Blue", owner_id="alice")
+        bob_item = database.create_wardrobe_item("Bob Jacket", "Outerwear", "Black", owner_id="bob")
+        legacy_item = database.create_wardrobe_item("Unassigned Legacy", "Top", "White")
+
+        self.assertEqual([item["id"] for item in database.list_wardrobe_items(owner_id="alice")], [alice_item["id"]])
+        self.assertEqual([item["id"] for item in database.list_wardrobe_items(owner_id="bob")], [bob_item["id"]])
+        self.assertEqual([item["id"] for item in database.list_wardrobe_items()], [legacy_item["id"]])
+
+        self.assertIsNone(database.update_wardrobe_item(
+            alice_item["id"], "Hijacked", "Top", "Red", owner_id="bob"
+        ))
+        self.assertFalse(database.delete_wardrobe_item(alice_item["id"], owner_id="bob"))
+        self.assertEqual(database.list_wardrobe_items(owner_id="alice")[0]["name"], "Alice Shirt")
+
     def test_category_filters_and_invalid_ids(self) -> None:
         top = database.create_wardrobe_item("Knit Top", "Top", "Cream")
         database.create_wardrobe_item("Loafers", "Footwear", "Brown")
