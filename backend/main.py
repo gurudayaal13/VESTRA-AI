@@ -26,6 +26,7 @@ from .database import (
     delete_outfit,
     delete_wardrobe_item,
     initialize_database,
+    ensure_starter_kit,
     list_favorite_outfits,
     list_outfits,
     list_wardrobe_items,
@@ -299,12 +300,17 @@ def get_wardrobe(
     search: str | None = Query(default=None, max_length=100),
     category: str | None = Query(default=None, max_length=50),
     user_id: str = Depends(require_user),
-) -> dict[str, list[dict]]:
-    return {"items": list_wardrobe_items(search=search, category=category, owner_id=user_id)}
+) -> dict[str, Any]:
+    starter_kit = ensure_starter_kit(user_id)
+    return {
+        "items": list_wardrobe_items(search=search, category=category, owner_id=user_id),
+        "starter_kit": starter_kit,
+    }
 
 
 @app.post("/api/wardrobe", status_code=201)
 def add_wardrobe_item(item: WardrobeItemCreate, user_id: str = Depends(require_user)) -> dict:
+    ensure_starter_kit(user_id)
     return {"item": create_wardrobe_item(item.name, item.category, item.color, item.image_url, owner_id=user_id)}
 
 
@@ -324,8 +330,9 @@ def remove_wardrobe_item(item_id: int, user_id: str = Depends(require_user)) -> 
 
 
 @app.get("/api/outfits")
-def get_outfits(user_id: str = Depends(require_user)) -> dict[str, list[dict[str, Any]]]:
-    return {"outfits": list_outfits(owner_id=user_id)}
+def get_outfits(user_id: str = Depends(require_user)) -> dict[str, Any]:
+    starter_kit = ensure_starter_kit(user_id)
+    return {"outfits": list_outfits(owner_id=user_id), "starter_kit": starter_kit}
 
 
 @app.get("/api/outfits/{outfit_id}")
@@ -362,8 +369,9 @@ def remove_saved_outfit(outfit_id: int, user_id: str = Depends(require_user)) ->
 
 @app.post("/api/stylist/recommendations")
 def get_stylist_recommendations(preferences: StylistPreferences, user_id: str = Depends(require_user)) -> dict[str, Any]:
-    """Compose ranked looks from the wardrobe rows currently stored in SQLite."""
+    """Compose ranked looks from the signed-in account's starter and personal pieces."""
 
+    ensure_starter_kit(user_id)
     return generate_recommendations(
         list_wardrobe_items(owner_id=user_id),
         preferences.occasion,
