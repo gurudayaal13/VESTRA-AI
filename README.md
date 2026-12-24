@@ -57,11 +57,13 @@ The application uses Clothsy's documented API base URL internally; no `CLOTHSY_A
 
 ## Try-On access protection
 
-The local demonstration is trusted only when both the request peer and URL host are loopback addresses (`localhost`, `127.0.0.1`, or `::1`) and no proxy-forwarding headers are present. Leave `VESTRA_TRYON_TOKEN` unset for the local browser demo.
+For the hosted, same-origin VESTRA frontend, the backend accepts a /api/try-on request when the browser's Origin exactly matches the request origin. This lets the browser use the try-on form without receiving VESTRA_TRYON_TOKEN. The token and CLOTHSY_API_KEY remain server-side. Requests from other origins must still provide the configured Bearer token. Local loopback demonstrations can leave VESTRA_TRYON_TOKEN unset.
 
-For non-local access, configure `VESTRA_TRYON_TOKEN` in the backend process environment with a long random value. Non-local `/api/try-on` requests must send it as `Authorization: Bearer <token>`. Never add the token to frontend source or commit it; a hosted frontend should use a trusted same-origin proxy to attach the header server-side. If a token is configured, it is required for local requests too.
+**Security note:** exact-Origin validation is a browser same-origin/CSRF boundary, not user authentication. A non-browser client can forge an Origin header, so this public demo endpoint should be treated as publicly callable. Do not regard the static token as protection against automated abuse once same-origin browser access is enabled. The backend retains a basic limit of five try-on submissions per source IP in ten minutes, but it is in-memory and per process; a production launch should add a shared rate limiter and real user/session authentication or an edge challenge before exposing paid image-generation capacity.
 
-The backend permits up to five try-on submissions per source IP in ten minutes. This limit is in-memory and applies per backend process; use a shared limiter at the proxy if running multiple workers or instances. A complete Clothsy workflow has a 240-second overall deadline. An ambiguous timeout during try-on creation is not automatically retried, to avoid starting a duplicate generation.
+Never add VESTRA_TRYON_TOKEN or CLOTHSY_API_KEY to frontend source or commit either secret. If you need a private API client, non-same-origin requests can continue using Authorization: Bearer <token>.
+
+A complete Clothsy workflow has a 240-second overall deadline. An ambiguous timeout during try-on creation is not automatically retried, to avoid starting a duplicate generation.
 
 To run the local demo from the project root:
 
