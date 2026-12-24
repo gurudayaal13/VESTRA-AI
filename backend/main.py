@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import time
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -178,9 +179,40 @@ def _is_local_demo_request(request: Request) -> bool:
     return client_ip.is_loopback and host_is_local and not forwarded
 
 
+def _is_same_origin_request(request: Request) -> bool:
+    """Accept browser requests served by this exact origin.
+
+    This is a same-origin/CSRF boundary for the public demo, not user
+    authentication. The provider credential remains server-side.
+    """
+
+    origin = request.headers.get("Origin", "")
+    try:
+        parsed_origin = urlsplit(origin)
+        request_origin = urlsplit(str(request.base_url))
+        return (
+            parsed_origin.scheme in {"http", "https"}
+            and bool(parsed_origin.netloc)
+            and not parsed_origin.username
+            and not parsed_origin.password
+            and parsed_origin.path in {"", "/"}
+            and not parsed_origin.query
+            and not parsed_origin.fragment
+            and parsed_origin.scheme.lower() == request_origin.scheme.lower()
+            and parsed_origin.netloc.lower() == request_origin.netloc.lower()
+        )
+    except ValueError:
+        return False
+
+
 def _authorize_try_on_request(request: Request) -> None:
     configured_token = os.getenv("VESTRA_TRYON_TOKEN", "").strip()
     if not configured_token and _is_local_demo_request(request):
+        return
+    # The deployed frontend and API share one origin. A browser automatically
+    # supplies Origin on this multipart POST, so the server can validate the
+    # request without exposing its static bearer secret to frontend JavaScript.
+    if configured_token and _is_same_origin_request(request):
         return
     if not configured_token:
         raise HTTPException(
