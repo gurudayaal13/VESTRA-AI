@@ -23,6 +23,30 @@ OUTFIT_SLOTS = (
 )
 
 
+STARTER_KIT_VERSION = 1
+
+STARTER_WARDROBE_ITEMS = (
+    ("oxford-shirt", "Oxford Shirt", "Top", "Ivory", "/starter-wardrobe/oxford-shirt.svg"),
+    ("navy-polo", "Navy Knit Polo", "Top", "Navy", "/starter-wardrobe/navy-polo.svg"),
+    ("charcoal-crewneck", "Charcoal Crewneck", "Top", "Charcoal", "/starter-wardrobe/charcoal-crewneck.svg"),
+    ("dark-denim", "Dark Denim", "Bottom", "Indigo", "/starter-wardrobe/dark-denim.svg"),
+    ("sand-chinos", "Sand Chinos", "Bottom", "Sand", "/starter-wardrobe/sand-chinos.svg"),
+    ("black-trousers", "Black Tailored Trousers", "Bottom", "Black", "/starter-wardrobe/black-trousers.svg"),
+    ("stone-overshirt", "Stone Overshirt", "Outerwear", "Stone", "/starter-wardrobe/stone-overshirt.svg"),
+    ("black-dress", "Black Minimal Dress", "Dress", "Black", "/starter-wardrobe/black-dress.svg"),
+    ("white-sneakers", "White Sneakers", "Footwear", "White", "/starter-wardrobe/white-sneakers.svg"),
+    ("brown-loafers", "Brown Loafers", "Footwear", "Brown", "/starter-wardrobe/brown-loafers.svg"),
+    ("canvas-tote", "Canvas Tote", "Accessory", "Natural", "/starter-wardrobe/canvas-tote.svg"),
+    ("minimal-watch", "Minimal Watch", "Accessory", "Silver", "/starter-wardrobe/minimal-watch.svg"),
+)
+
+STARTER_OUTFITS = (
+    ("Everyday Minimal", {"top": "oxford-shirt", "bottom": "dark-denim", "footwear": "white-sneakers"}),
+    ("Smart Casual", {"top": "navy-polo", "bottom": "sand-chinos", "footwear": "brown-loafers", "accessory": "minimal-watch"}),
+    ("Weekend Layers", {"top": "charcoal-crewneck", "bottom": "dark-denim", "outerwear": "stone-overshirt", "footwear": "white-sneakers", "accessory": "canvas-tote"}),
+    ("Quiet Evening", {"dress": "black-dress", "footwear": "brown-loafers", "accessory": "minimal-watch"}),
+)
+
 def _owner_where(owner_id: str | None) -> tuple[str, list[str]]:
     """Return a parameterized owner predicate; None is reserved for legacy/test rows."""
     if owner_id is None:
@@ -194,6 +218,15 @@ def _initialize_postgres() -> None:
         connection.execute("CREATE INDEX IF NOT EXISTS wardrobe_items_owner_idx ON wardrobe_items(owner_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS outfits_owner_idx ON outfits(owner_id)")
         connection.execute("CREATE INDEX IF NOT EXISTS favorite_outfits_owner_idx ON favorite_outfits(owner_id)")
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_starter_kits (
+                owner_id TEXT PRIMARY KEY,
+                version INTEGER NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
 
 
 def _initialize_sqlite() -> None:
@@ -327,6 +360,105 @@ def _initialize_sqlite() -> None:
             connection.execute(
                 f"CREATE INDEX IF NOT EXISTS {table}_owner_idx ON {table}(owner_id)"
             )
+
+
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS user_starter_kits (
+                owner_id TEXT PRIMARY KEY,
+                version INTEGER NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+
+def ensure_starter_kit(owner_id: str) -> dict[str, Any]:
+    """Provision one private, editable demo closet and its saved looks per account.
+
+    The marker makes this idempotent even after a user edits or deletes starter
+    rows. Existing personal data is never mixed with the sample collection.
+    """
+    if not owner_id or not owner_id.strip():
+        raise ValueError("A valid account owner is required.")
+
+    with connection_scope() as connection:
+        marker = _execute(
+            connection,
+            """
+            INSERT INTO user_starter_kits (owner_id, version)
+            VALUES (?, ?)
+            ON CONFLICT (owner_id) DO NOTHING
+            RETURNING owner_id
+            """,
+            (owner_id, STARTER_KIT_VERSION),
+        ).fetchone()
+
+        if marker is None:
+            return {
+                "created": False,
+                "version": STARTER_KIT_VERSION,
+                "item_count": 0,
+                "outfit_count": 0,
+            }
+
+        existing = _execute(
+            connection,
+            """
+            SELECT
+                (SELECT COUNT(*) FROM wardrobe_items WHERE owner_id = ?) AS items,
+                (SELECT COUNT(*) FROM outfits WHERE owner_id = ?) AS outfits,
+                (SELECT COUNT(*) FROM favorite_outfits WHERE owner_id = ?) AS favorites
+            """,
+            (owner_id, owner_id, owner_id),
+        ).fetchone()
+
+        if any(int(existing[key]) > 0 for key in ("items", "outfits", "favorites")):
+            return {
+                "created": False,
+                "version": STARTER_KIT_VERSION,
+                "item_count": 0,
+                "outfit_count": 0,
+            }
+
+        item_ids: dict[str, int] = {}
+        for key, name, category, color, image_url in STARTER_WARDROBE_ITEMS:
+            row = _execute(
+                connection,
+                """
+                INSERT INTO wardrobe_items (name, category, color, image_url, owner_id)
+                VALUES (?, ?, ?, ?, ?)
+                RETURNING id
+                """,
+                (name, category, color, image_url, owner_id),
+            ).fetchone()
+            item_ids[key] = int(row["id"])
+
+        for name, slots in STARTER_OUTFITS:
+            row = _execute(
+                connection,
+                "INSERT INTO outfits (name, owner_id) VALUES (?, ?) RETURNING id",
+                (name, owner_id),
+            ).fetchone()
+            outfit_id = int(row["id"])
+            _executemany(
+                connection,
+                """
+                INSERT INTO outfit_items (outfit_id, slot, wardrobe_item_id)
+                VALUES (?, ?, ?)
+                """,
+                [
+                    (outfit_id, slot, item_ids[item_key])
+                    for slot, item_key in slots.items()
+                ],
+            )
+
+        return {
+            "created": True,
+            "version": STARTER_KIT_VERSION,
+            "item_count": len(STARTER_WARDROBE_ITEMS),
+            "outfit_count": len(STARTER_OUTFITS),
+        }
 
 
 def list_wardrobe_items(
