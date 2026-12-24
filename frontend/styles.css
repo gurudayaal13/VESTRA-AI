@@ -988,3 +988,34 @@ button[aria-busy="true"] { cursor: progress; }
   .header-actions { gap: 10px; }
   .header-actions .header-cta { display: none; }
 }
+
+
+.starter-kit-banner {
+  display: grid;
+  gap: 8px;
+  margin: 24px 0 28px;
+  padding: 22px 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: linear-gradient(115deg, rgba(180, 154, 232, .12), rgba(232, 202, 128, .07));
+}
+.starter-kit-banner .eyebrow {
+  color: var(--label-text);
+  font: 10px var(--font-mono);
+  letter-spacing: .16em;
+}
+.starter-kit-banner strong {
+  color: var(--text);
+  font: 500 19px var(--font-sans);
+}
+.starter-kit-banner p {
+  max-width: 680px;
+  margin: 0;
+  color: var(--description-text);
+  font-size: 13px;
+  line-height: 1.7;
+}
+@media (max-width: 640px) {
+  .starter-kit-banner { padding: 18px; }
+  .starter-kit-banner strong { font-size: 16px; }
+}
