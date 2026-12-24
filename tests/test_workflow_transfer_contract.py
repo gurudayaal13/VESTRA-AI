@@ -72,11 +72,12 @@ class WorkflowTransferContractTests(unittest.TestCase):
         self.assertIn('allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"]', main_py)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_frontend_uses_neon_auth_and_guards_private_routes(self) -> None:
         self.assertIn("createAuthClient", self.app_js)
         self.assertIn("authClient.token()", self.app_js)
         self.assertIn("Authorization", self.app_js)
         self.assertIn("protectedRoutes = new Set(['try-on', 'wardrobe', 'stylist', 'composer'])", self.app_js)
+
+
+if __name__ == "__main__":
+    unittest.main()
