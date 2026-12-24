@@ -23,6 +23,13 @@ OUTFIT_SLOTS = (
 )
 
 
+def _owner_where(owner_id: str | None) -> tuple[str, list[str]]:
+    """Return a parameterized owner predicate; None is reserved for legacy/test rows."""
+    if owner_id is None:
+        return "owner_id IS NULL", []
+    return "owner_id = ?", [owner_id]
+
+
 def _database_url() -> str | None:
     """Return the configured PostgreSQL connection URL, if available."""
     url = os.getenv("DATABASE_URL", "").strip()
@@ -93,14 +100,24 @@ def connection_scope() -> Any:
 
 
 def initialize_database() -> None:
-    """Create the application tables for the active database."""
+    """Create/migrate tables and optionally assign legacy records to one configured account."""
 
     if _is_postgres():
         _initialize_postgres()
     else:
         _initialize_sqlite()
 
-
+    # Existing rows have owner_id=NULL and remain hidden until the owner explicitly
+    # configures this account ID after creating their first Neon Auth account.
+    legacy_owner_id = os.getenv("VESTRA_LEGACY_OWNER_ID", "").strip()
+    if legacy_owner_id:
+        with connection_scope() as connection:
+            for table in ("wardrobe_items", "outfits", "favorite_outfits"):
+                _execute(
+                    connection,
+                    f"UPDATE {table} SET owner_id = ? WHERE owner_id IS NULL",
+                    (legacy_owner_id,),
+                )
 def _initialize_postgres() -> None:
     with connection_scope() as connection:
         connection.execute(
@@ -168,6 +185,15 @@ def _initialize_postgres() -> None:
             )
             """
         )
+
+        # Nullable during migration so existing shared records remain preserved
+        # but are not exposed to any authenticated account by default.
+        connection.execute("ALTER TABLE wardrobe_items ADD COLUMN IF NOT EXISTS owner_id TEXT")
+        connection.execute("ALTER TABLE outfits ADD COLUMN IF NOT EXISTS owner_id TEXT")
+        connection.execute("ALTER TABLE favorite_outfits ADD COLUMN IF NOT EXISTS owner_id TEXT")
+        connection.execute("CREATE INDEX IF NOT EXISTS wardrobe_items_owner_idx ON wardrobe_items(owner_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS outfits_owner_idx ON outfits(owner_id)")
+        connection.execute("CREATE INDEX IF NOT EXISTS favorite_outfits_owner_idx ON favorite_outfits(owner_id)")
 
 
 def _initialize_sqlite() -> None:
@@ -291,13 +317,26 @@ def _initialize_sqlite() -> None:
 
             connection.execute("DROP TABLE outfit_items_legacy")
 
+        for table in ("wardrobe_items", "outfits", "favorite_outfits"):
+            columns = {
+                row[1]
+                for row in connection.execute(f"PRAGMA table_info({table})")
+            }
+            if "owner_id" not in columns:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN owner_id TEXT")
+            connection.execute(
+                f"CREATE INDEX IF NOT EXISTS {table}_owner_idx ON {table}(owner_id)"
+            )
+
 
 def list_wardrobe_items(
     search: str | None = None,
     category: str | None = None,
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    conditions: list[str] = []
-    parameters: list[str] = []
+    owner_sql, owner_parameters = _owner_where(owner_id)
+    conditions: list[str] = [owner_sql]
+    parameters: list[str] = list(owner_parameters)
 
     if search and search.strip():
         value = (
@@ -306,9 +345,7 @@ def list_wardrobe_items(
             .replace("%", "\\%")
             .replace("_", "\\_")
         )
-
         pattern = f"%{value}%"
-
         conditions.append(
             """
             (
@@ -318,7 +355,6 @@ def list_wardrobe_items(
             )
             """
         )
-
         parameters.extend([pattern, pattern, pattern])
 
     category_alias = {
@@ -328,22 +364,15 @@ def list_wardrobe_items(
         "accessories": "accessory",
         "shoes": "footwear",
     }
-
     normalized_category = category_alias.get(
         (category or "").strip().lower(),
         (category or "").strip().lower(),
     )
-
     if normalized_category and normalized_category != "all":
         conditions.append("LOWER(category) = LOWER(?)")
         parameters.append(normalized_category)
 
-    where = (
-        f" WHERE {' AND '.join(conditions)}"
-        if conditions
-        else ""
-    )
-
+    where = f" WHERE {' AND '.join(conditions)}"
     with connection_scope() as connection:
         rows = _execute(
             connection,
@@ -355,76 +384,73 @@ def list_wardrobe_items(
             """,
             parameters,
         ).fetchall()
-
     return [dict(row) for row in rows]
-
-
 def create_wardrobe_item(
     name: str,
     category: str,
     color: str,
     image_url: str | None = None,
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     with connection_scope() as connection:
         row = _execute(
             connection,
             """
-            INSERT INTO wardrobe_items (name, category, color, image_url)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO wardrobe_items (name, category, color, image_url, owner_id)
+            VALUES (?, ?, ?, ?, ?)
             RETURNING id, name, category, color, image_url, created_at
             """,
-            (name, category, color, image_url),
+            (name, category, color, image_url, owner_id),
         ).fetchone()
-
     return dict(row)
-
-
 def update_wardrobe_item(
     item_id: int,
     name: str,
     category: str,
     color: str,
     image_url: str | None = None,
+    owner_id: str | None = None,
 ) -> dict[str, Any] | None:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
         cursor = _execute(
             connection,
-            """
+            f"""
             UPDATE wardrobe_items
             SET name = ?, category = ?, color = ?, image_url = ?
-            WHERE id = ?
+            WHERE id = ? AND {owner_sql}
             """,
-            (name, category, color, image_url, item_id),
+            (name, category, color, image_url, item_id, *owner_parameters),
         )
-
         if cursor.rowcount == 0:
             return None
-
         row = _execute(
             connection,
-            """
+            f"""
             SELECT id, name, category, color, image_url, created_at
             FROM wardrobe_items
-            WHERE id = ?
+            WHERE id = ? AND {owner_sql}
             """,
-            (item_id,),
+            (item_id, *owner_parameters),
         ).fetchone()
-
-    return dict(row)
-
-
-def delete_wardrobe_item(item_id: int) -> bool:
+    return dict(row) if row else None
+def delete_wardrobe_item(
+    item_id: int,
+    owner_id: str | None = None,
+) -> bool:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
         cursor = _execute(
             connection,
-            "DELETE FROM wardrobe_items WHERE id = ?",
-            (item_id,),
+            f"DELETE FROM wardrobe_items WHERE id = ? AND {owner_sql}",
+            (item_id, *owner_parameters),
         )
-
     return cursor.rowcount > 0
-
-
-def _outfit_row(row: Any, connection: Any) -> dict[str, Any]:
+def _outfit_row(
+    row: Any,
+    connection: Any,
+    owner_id: str | None = None,
+) -> dict[str, Any]:
     outfit = {
         "id": row["id"],
         "name": row["name"],
@@ -432,7 +458,6 @@ def _outfit_row(row: Any, connection: Any) -> dict[str, Any]:
         "updated_at": row["updated_at"],
         "slots": {},
     }
-
     slot_rows = _execute(
         connection,
         """
@@ -443,195 +468,144 @@ def _outfit_row(row: Any, connection: Any) -> dict[str, Any]:
         """,
         (row["id"],),
     ).fetchall()
-
-    item_ids = [
-        int(slot_row["wardrobe_item_id"])
-        for slot_row in slot_rows
-    ]
-
+    item_ids = [int(slot_row["wardrobe_item_id"]) for slot_row in slot_rows]
     items_by_id = {
         item["id"]: item
-        for item in get_wardrobe_items_by_ids(item_ids)
+        for item in get_wardrobe_items_by_ids(item_ids, owner_id=owner_id)
     }
-
     for slot in OUTFIT_SLOTS:
-        outfit["slots"][slot] = {
-            "item_id": None,
-            "item": None,
-        }
-
+        outfit["slots"][slot] = {"item_id": None, "item": None}
     for slot_row in slot_rows:
         item_id = int(slot_row["wardrobe_item_id"])
-
         outfit["slots"][slot_row["slot"]] = {
             "item_id": item_id,
             "item": items_by_id.get(item_id),
         }
-
     return outfit
-
-
 def _outfit_select(
     connection: Any,
     outfit_id: int,
+    owner_id: str | None = None,
 ) -> Any:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     return _execute(
         connection,
-        """
+        f"""
         SELECT id, name, created_at, updated_at
         FROM outfits
-        WHERE id = ?
+        WHERE id = ? AND {owner_sql}
         """,
-        (outfit_id,),
+        (outfit_id, *owner_parameters),
     ).fetchone()
-
-
 def create_outfit(
     name: str,
     slots: dict[str, int],
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     with connection_scope() as connection:
         row = _execute(
             connection,
             """
-            INSERT INTO outfits (name)
-            VALUES (?)
+            INSERT INTO outfits (name, owner_id)
+            VALUES (?, ?)
             RETURNING id
             """,
-            (name,),
+            (name, owner_id),
         ).fetchone()
-
         outfit_id = int(row["id"])
-
         _executemany(
             connection,
             """
-            INSERT INTO outfit_items (
-                outfit_id, slot, wardrobe_item_id
-            )
+            INSERT INTO outfit_items (outfit_id, slot, wardrobe_item_id)
             VALUES (?, ?, ?)
             """,
-            [
-                (outfit_id, slot, item_id)
-                for slot, item_id in slots.items()
-                if item_id is not None
-            ],
+            [(outfit_id, slot, item_id) for slot, item_id in slots.items() if item_id is not None],
         )
-
-        outfit = _outfit_select(connection, outfit_id)
-        return _outfit_row(outfit, connection)
-
-
-def get_outfit(outfit_id: int) -> dict[str, Any] | None:
+        outfit = _outfit_select(connection, outfit_id, owner_id)
+        return _outfit_row(outfit, connection, owner_id)
+def get_outfit(
+    outfit_id: int,
+    owner_id: str | None = None,
+) -> dict[str, Any] | None:
     with connection_scope() as connection:
-        row = _outfit_select(connection, outfit_id)
-
-        return _outfit_row(row, connection) if row else None
-
-
-def list_outfits() -> list[dict[str, Any]]:
+        row = _outfit_select(connection, outfit_id, owner_id)
+        return _outfit_row(row, connection, owner_id) if row else None
+def list_outfits(owner_id: str | None = None) -> list[dict[str, Any]]:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
-        rows = connection.execute(
-            """
+        rows = _execute(
+            connection,
+            f"""
             SELECT id, name, created_at, updated_at
             FROM outfits
+            WHERE {owner_sql}
             ORDER BY id DESC
-            """
+            """,
+            owner_parameters,
         ).fetchall()
-
-        return [
-            _outfit_row(row, connection)
-            for row in rows
-        ]
-
-
+        return [_outfit_row(row, connection, owner_id) for row in rows]
 def update_outfit(
     outfit_id: int,
     name: str,
     slots: dict[str, int],
+    owner_id: str | None = None,
 ) -> dict[str, Any] | None:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
-        if _outfit_select(connection, outfit_id) is None:
+        if _outfit_select(connection, outfit_id, owner_id) is None:
             return None
-
         _execute(
             connection,
-            """
+            f"""
             UPDATE outfits
             SET name = ?, updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
+            WHERE id = ? AND {owner_sql}
             """,
-            (name, outfit_id),
+            (name, outfit_id, *owner_parameters),
         )
-
-        _execute(
-            connection,
-            "DELETE FROM outfit_items WHERE outfit_id = ?",
-            (outfit_id,),
-        )
-
+        _execute(connection, "DELETE FROM outfit_items WHERE outfit_id = ?", (outfit_id,))
         _executemany(
             connection,
             """
-            INSERT INTO outfit_items (
-                outfit_id, slot, wardrobe_item_id
-            )
+            INSERT INTO outfit_items (outfit_id, slot, wardrobe_item_id)
             VALUES (?, ?, ?)
             """,
-            [
-                (outfit_id, slot, item_id)
-                for slot, item_id in slots.items()
-                if item_id is not None
-            ],
+            [(outfit_id, slot, item_id) for slot, item_id in slots.items() if item_id is not None],
         )
-
-        row = _outfit_select(connection, outfit_id)
-
-        return _outfit_row(row, connection)
-
-
-def delete_outfit(outfit_id: int) -> bool:
+        row = _outfit_select(connection, outfit_id, owner_id)
+        return _outfit_row(row, connection, owner_id) if row else None
+def delete_outfit(
+    outfit_id: int,
+    owner_id: str | None = None,
+) -> bool:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
         cursor = _execute(
             connection,
-            "DELETE FROM outfits WHERE id = ?",
-            (outfit_id,),
+            f"DELETE FROM outfits WHERE id = ? AND {owner_sql}",
+            (outfit_id, *owner_parameters),
         )
-
     return cursor.rowcount > 0
-
-
 def get_wardrobe_items_by_ids(
     item_ids: list[int],
+    owner_id: str | None = None,
 ) -> list[dict[str, Any]]:
     if not item_ids:
         return []
-
     placeholders = ", ".join("?" for _ in item_ids)
-
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
         rows = _execute(
             connection,
             f"""
             SELECT id, name, category, color, image_url, created_at
             FROM wardrobe_items
-            WHERE id IN ({placeholders})
+            WHERE id IN ({placeholders}) AND {owner_sql}
             """,
-            item_ids,
+            [*item_ids, *owner_parameters],
         ).fetchall()
-
-    by_id = {
-        int(row["id"]): dict(row)
-        for row in rows
-    }
-
-    return [
-        by_id[item_id]
-        for item_id in item_ids
-        if item_id in by_id
-    ]
-
-
+    by_id = {int(row["id"]): dict(row) for row in rows}
+    return [by_id[item_id] for item_id in item_ids if item_id in by_id]
 def create_favorite_outfit(
     occasion: str,
     style_preference: str,
@@ -640,24 +614,19 @@ def create_favorite_outfit(
     explanation: str,
     item_ids: list[int],
     items: list[dict[str, Any]],
+    owner_id: str | None = None,
 ) -> dict[str, Any]:
     with connection_scope() as connection:
         row = _execute(
             connection,
             """
             INSERT INTO favorite_outfits (
-                occasion,
-                style_preference,
-                colour_preference,
-                title,
-                explanation,
-                item_ids_json,
-                items_json
+                occasion, style_preference, colour_preference,
+                title, explanation, item_ids_json, items_json, owner_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             RETURNING id, occasion, style_preference, colour_preference,
-                      title, explanation, item_ids_json, items_json,
-                      created_at
+                      title, explanation, item_ids_json, items_json, created_at
             """,
             (
                 occasion,
@@ -667,26 +636,25 @@ def create_favorite_outfit(
                 explanation,
                 json.dumps(item_ids),
                 json.dumps(items),
+                owner_id,
             ),
         ).fetchone()
-
     return _favorite_row(row)
-
-
-def list_favorite_outfits() -> list[dict[str, Any]]:
+def list_favorite_outfits(owner_id: str | None = None) -> list[dict[str, Any]]:
+    owner_sql, owner_parameters = _owner_where(owner_id)
     with connection_scope() as connection:
-        rows = connection.execute(
-            """
+        rows = _execute(
+            connection,
+            f"""
             SELECT id, occasion, style_preference, colour_preference,
                    title, explanation, item_ids_json, items_json, created_at
             FROM favorite_outfits
+            WHERE {owner_sql}
             ORDER BY id DESC
-            """
+            """,
+            owner_parameters,
         ).fetchall()
-
     return [_favorite_row(row) for row in rows]
-
-
 def _favorite_row(row: Any) -> dict[str, Any]:
     favorite = dict(row)
 
