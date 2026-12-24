@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from .services.clothsy import ClothsyError, ClothsyNotConfiguredError, ClothsyService
@@ -445,7 +445,8 @@ async def try_on(
     """Validate a try-on request and hand it to the isolated provider service."""
 
     _authorize_try_on_request(request)
-    require_user(request)
+    if os.getenv("NEON_AUTH_BASE_URL", "").strip():
+        require_user(request)
     _enforce_try_on_rate_limit(request)
     if not consent:
         raise HTTPException(
@@ -540,9 +541,9 @@ async def proxy_neon_auth(request: Request, auth_path: str = "") -> Response:
             continue
         if lower_key == b"set-cookie":
             cookie = value.decode("latin-1")
-            cookie = re.sub(r";\\s*domain=[^;]+", "", cookie, flags=re.IGNORECASE)
+            cookie = re.sub(r";\s*domain=[^;]+", "", cookie, flags=re.IGNORECASE)
             cookie = re.sub(
-                r";\\s*path=/[^;]*neondb/auth[^;]*",
+                r";\s*path=/[^;]*neondb/auth[^;]*",
                 "; Path=/api/auth",
                 cookie,
                 flags=re.IGNORECASE,
