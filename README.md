@@ -68,6 +68,15 @@ The account UI is available from the header. Try-on, wardrobe, stylist, and comp
 
 6. Open the Vite URL shown in the terminal (normally `http://127.0.0.1:5173`). Vite proxies `/api` requests to the local FastAPI server.
 
+## Ready-made starter closet
+
+Every new account receives a private starter collection the first time it opens the wardrobe, stylist, or composer:
+- 12 editable sample garments covering tops, bottoms, a dress, outerwear, footwear, and accessories.
+- 4 pre-saved complete outfits that appear in the Outfit Composer immediately.
+- Bundled SVG illustrations, so the starter collection does not depend on third-party image hosts.
+
+The starter kit is provisioned once per account in a single database transaction. A versioned owner marker prevents duplicates and prevents deleted sample items from silently returning. Each account receives its own records; one person's edits do not affect another person's starter closet. The pieces are clearly labelled as sample/demo inventory and should not be mistaken for items the user owns. Existing accounts that already have their own data are not overwritten with demo content.
+
 ## Existing shared wardrobe data
 
 The old app stored records without an owner. The owner-column migration preserves those rows but deliberately leaves them unassigned, so they are not exposed to any newly registered account by default.
