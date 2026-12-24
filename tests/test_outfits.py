@@ -41,6 +41,28 @@ class OutfitDatabaseTests(unittest.TestCase):
         self.assertIsNone(database.get_outfit(outfit["id"]))
         self.assertFalse(database.delete_outfit(99999))
 
+    def test_saved_outfits_are_isolated_by_owner(self) -> None:
+        alice = database.create_wardrobe_item("Alice Top", "Top", "Blue", owner_id="alice")
+        alice_bottom = database.create_wardrobe_item("Alice Bottom", "Bottom", "Black", owner_id="alice")
+        bob = database.create_wardrobe_item("Bob Top", "Top", "Green", owner_id="bob")
+        bob_bottom = database.create_wardrobe_item("Bob Bottom", "Bottom", "Grey", owner_id="bob")
+
+        alice_outfit = database.create_outfit(
+            "Alice Look", {"top": alice["id"], "bottom": alice_bottom["id"]}, owner_id="alice"
+        )
+        bob_outfit = database.create_outfit(
+            "Bob Look", {"top": bob["id"], "bottom": bob_bottom["id"]}, owner_id="bob"
+        )
+
+        self.assertEqual([item["id"] for item in database.list_outfits(owner_id="alice")], [alice_outfit["id"]])
+        self.assertEqual([item["id"] for item in database.list_outfits(owner_id="bob")], [bob_outfit["id"]])
+        self.assertIsNone(database.get_outfit(alice_outfit["id"], owner_id="bob"))
+        self.assertIsNone(database.update_outfit(
+            alice_outfit["id"], "Changed", {"top": bob["id"], "bottom": bob_bottom["id"]}, owner_id="bob"
+        ))
+        self.assertFalse(database.delete_outfit(alice_outfit["id"], owner_id="bob"))
+        self.assertEqual(database.get_outfit(alice_outfit["id"], owner_id="alice")["name"], "Alice Look")
+
     def test_deleted_garment_reference_is_explicitly_missing(self) -> None:
         outfit = database.create_outfit("Archive Look", {"top": self.top["id"], "bottom": self.bottom["id"]})
         self.assertTrue(database.delete_wardrobe_item(self.top["id"]))
