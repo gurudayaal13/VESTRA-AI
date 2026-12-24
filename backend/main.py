@@ -187,9 +187,22 @@ def _is_same_origin_request(request: Request) -> bool:
     """
 
     origin = request.headers.get("Origin", "")
+    configured_origin = (
+        os.getenv("VESTRA_PUBLIC_ORIGIN", "").strip()
+        or os.getenv("RENDER_EXTERNAL_URL", "").strip()
+    )
+    if not configured_origin:
+        render_hostname = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+        if render_hostname:
+            configured_origin = f"https://{render_hostname}"
+    if not configured_origin:
+        # Local/dev fallback. Render's proxy terminates TLS before forwarding
+        # HTTP to Uvicorn, so request.base_url is not a reliable public origin.
+        configured_origin = str(request.base_url)
+
     try:
         parsed_origin = urlsplit(origin)
-        request_origin = urlsplit(str(request.base_url))
+        expected_origin = urlsplit(configured_origin)
         return (
             parsed_origin.scheme in {"http", "https"}
             and bool(parsed_origin.netloc)
@@ -198,8 +211,15 @@ def _is_same_origin_request(request: Request) -> bool:
             and parsed_origin.path in {"", "/"}
             and not parsed_origin.query
             and not parsed_origin.fragment
-            and parsed_origin.scheme.lower() == request_origin.scheme.lower()
-            and parsed_origin.netloc.lower() == request_origin.netloc.lower()
+            and expected_origin.scheme in {"http", "https"}
+            and bool(expected_origin.netloc)
+            and not expected_origin.username
+            and not expected_origin.password
+            and expected_origin.path in {"", "/"}
+            and not expected_origin.query
+            and not expected_origin.fragment
+            and parsed_origin.scheme.lower() == expected_origin.scheme.lower()
+            and parsed_origin.netloc.lower() == expected_origin.netloc.lower()
         )
     except ValueError:
         return False
