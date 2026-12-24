@@ -10,7 +10,7 @@ import time
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
@@ -31,6 +31,7 @@ from .database import (
     update_wardrobe_item,
 )
 from .stylist_engine import category_key, generate_recommendations
+from .auth import require_user
 
 
 SOURCE_FRONTEND_PATH = Path(__file__).resolve().parent.parent / "frontend"
@@ -140,7 +141,7 @@ def outfit_slots(payload: OutfitCreate) -> dict[str, int]:
     }
 
 
-def validate_outfit_slots(slots: dict[str, int]) -> None:
+def validate_outfit_slots(slots: dict[str, int], owner_id: str) -> None:
     has_dress = "dress" in slots
     has_top = "top" in slots
     has_bottom = "bottom" in slots
@@ -150,7 +151,7 @@ def validate_outfit_slots(slots: dict[str, int]) -> None:
         raise HTTPException(status_code=422, detail="Choose a dress or both a top and a bottom.")
     if len(set(slots.values())) != len(slots):
         raise HTTPException(status_code=422, detail="Select each garment only once.")
-    items = {item["id"]: item for item in list_wardrobe_items() if item["id"] in slots.values()}
+    items = {item["id"]: item for item in list_wardrobe_items(owner_id=owner_id) if item["id"] in slots.values()}
     missing_ids = sorted(set(slots.values()) - set(items))
     if missing_ids:
         raise HTTPException(status_code=404, detail=f"Wardrobe item {missing_ids[0]} no longer exists.")
@@ -290,73 +291,74 @@ def health() -> dict[str, str]:
 def get_wardrobe(
     search: str | None = Query(default=None, max_length=100),
     category: str | None = Query(default=None, max_length=50),
+    user_id: str = Depends(require_user),
 ) -> dict[str, list[dict]]:
-    return {"items": list_wardrobe_items(search=search, category=category)}
+    return {"items": list_wardrobe_items(search=search, category=category, owner_id=user_id)}
 
 
 @app.post("/api/wardrobe", status_code=201)
-def add_wardrobe_item(item: WardrobeItemCreate) -> dict:
-    return {"item": create_wardrobe_item(item.name, item.category, item.color, item.image_url)}
+def add_wardrobe_item(item: WardrobeItemCreate, user_id: str = Depends(require_user)) -> dict:
+    return {"item": create_wardrobe_item(item.name, item.category, item.color, item.image_url, owner_id=user_id)}
 
 
 @app.put("/api/wardrobe/{item_id}")
-def edit_wardrobe_item(item_id: int, item: WardrobeItemUpdate) -> dict:
-    updated = update_wardrobe_item(item_id, item.name, item.category, item.color, item.image_url)
+def edit_wardrobe_item(item_id: int, item: WardrobeItemUpdate, user_id: str = Depends(require_user)) -> dict:
+    updated = update_wardrobe_item(item_id, item.name, item.category, item.color, item.image_url, owner_id=user_id)
     if updated is None:
         raise HTTPException(status_code=404, detail="That wardrobe item does not exist.")
     return {"item": updated}
 
 
 @app.delete("/api/wardrobe/{item_id}")
-def remove_wardrobe_item(item_id: int) -> dict[str, bool]:
-    if not delete_wardrobe_item(item_id):
+def remove_wardrobe_item(item_id: int, user_id: str = Depends(require_user)) -> dict[str, bool]:
+    if not delete_wardrobe_item(item_id, owner_id=user_id):
         raise HTTPException(status_code=404, detail="That wardrobe item does not exist.")
     return {"deleted": True}
 
 
 @app.get("/api/outfits")
-def get_outfits() -> dict[str, list[dict[str, Any]]]:
-    return {"outfits": list_outfits()}
+def get_outfits(user_id: str = Depends(require_user)) -> dict[str, list[dict[str, Any]]]:
+    return {"outfits": list_outfits(owner_id=user_id)}
 
 
 @app.get("/api/outfits/{outfit_id}")
-def get_saved_outfit(outfit_id: int) -> dict[str, Any]:
-    outfit = get_outfit(outfit_id)
+def get_saved_outfit(outfit_id: int, user_id: str = Depends(require_user)) -> dict[str, Any]:
+    outfit = get_outfit(outfit_id, owner_id=user_id)
     if outfit is None:
         raise HTTPException(status_code=404, detail="That saved outfit does not exist.")
     return {"outfit": outfit}
 
 
 @app.post("/api/outfits", status_code=201)
-def save_outfit(payload: OutfitCreate) -> dict[str, Any]:
+def save_outfit(payload: OutfitCreate, user_id: str = Depends(require_user)) -> dict[str, Any]:
     slots = outfit_slots(payload)
-    validate_outfit_slots(slots)
-    return {"outfit": create_outfit(payload.name.strip(), slots)}
+    validate_outfit_slots(slots, user_id)
+    return {"outfit": create_outfit(payload.name.strip(), slots, owner_id=user_id)}
 
 
 @app.put("/api/outfits/{outfit_id}")
-def edit_saved_outfit(outfit_id: int, payload: OutfitUpdate) -> dict[str, Any]:
+def edit_saved_outfit(outfit_id: int, payload: OutfitUpdate, user_id: str = Depends(require_user)) -> dict[str, Any]:
     slots = outfit_slots(payload)
-    validate_outfit_slots(slots)
-    outfit = update_outfit(outfit_id, payload.name.strip(), slots)
+    validate_outfit_slots(slots, user_id)
+    outfit = update_outfit(outfit_id, payload.name.strip(), slots, owner_id=user_id)
     if outfit is None:
         raise HTTPException(status_code=404, detail="That saved outfit does not exist.")
     return {"outfit": outfit}
 
 
 @app.delete("/api/outfits/{outfit_id}")
-def remove_saved_outfit(outfit_id: int) -> dict[str, bool]:
-    if not delete_outfit(outfit_id):
+def remove_saved_outfit(outfit_id: int, user_id: str = Depends(require_user)) -> dict[str, bool]:
+    if not delete_outfit(outfit_id, owner_id=user_id):
         raise HTTPException(status_code=404, detail="That saved outfit does not exist.")
     return {"deleted": True}
 
 
 @app.post("/api/stylist/recommendations")
-def get_stylist_recommendations(preferences: StylistPreferences) -> dict[str, Any]:
+def get_stylist_recommendations(preferences: StylistPreferences, user_id: str = Depends(require_user)) -> dict[str, Any]:
     """Compose ranked looks from the wardrobe rows currently stored in SQLite."""
 
     return generate_recommendations(
-        list_wardrobe_items(),
+        list_wardrobe_items(owner_id=user_id),
         preferences.occasion,
         preferences.style_preference,
         preferences.colour_preference,
@@ -364,15 +366,15 @@ def get_stylist_recommendations(preferences: StylistPreferences) -> dict[str, An
 
 
 @app.get("/api/stylist/favorites")
-def get_stylist_favorites() -> dict[str, list[dict[str, Any]]]:
-    return {"favorites": list_favorite_outfits()}
+def get_stylist_favorites(user_id: str = Depends(require_user)) -> dict[str, list[dict[str, Any]]]:
+    return {"favorites": list_favorite_outfits(owner_id=user_id)}
 
 
 @app.post("/api/stylist/favorites", status_code=201)
-def save_stylist_favorite(favorite: FavoriteOutfitCreate) -> dict[str, Any]:
+def save_stylist_favorite(favorite: FavoriteOutfitCreate, user_id: str = Depends(require_user)) -> dict[str, Any]:
     """Save a server-recomputed recommendation made only from real wardrobe IDs."""
 
-    wardrobe_items = list_wardrobe_items()
+    wardrobe_items = list_wardrobe_items(owner_id=user_id)
     recommendations = generate_recommendations(
         wardrobe_items,
         favorite.occasion,
@@ -395,6 +397,7 @@ def save_stylist_favorite(favorite: FavoriteOutfitCreate) -> dict[str, Any]:
         selected["explanation"],
         selected["item_ids"],
         selected["items"],
+        owner_id=user_id,
     )
     return {"favorite": saved}
 
@@ -435,6 +438,7 @@ async def try_on(
     """Validate a try-on request and hand it to the isolated provider service."""
 
     _authorize_try_on_request(request)
+    require_user(request)
     _enforce_try_on_rate_limit(request)
     if not consent:
         raise HTTPException(
