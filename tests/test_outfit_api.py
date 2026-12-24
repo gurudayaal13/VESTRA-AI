@@ -27,7 +27,8 @@ class OutfitApiTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
-        create_outfit.assert_called_once_with("Dress Look", {"dress": self.dress["id"]})
+        list_items.assert_called_once_with(owner_id="test-user")
+        create_outfit.assert_called_once_with("Dress Look", {"dress": self.dress["id"]}, owner_id="test-user")
 
     @patch("backend.main.create_outfit", return_value={"id": 2})
     @patch("backend.main.list_wardrobe_items")
@@ -44,9 +45,11 @@ class OutfitApiTests(unittest.TestCase):
         )
 
         self.assertEqual(response.status_code, 201)
+        list_items.assert_called_once_with(owner_id="test-user")
         create_outfit.assert_called_once_with(
             "Classic Look",
             {"top": self.top["id"], "bottom": self.bottom["id"]},
+            owner_id="test-user",
         )
 
     def test_outfit_rejects_a_partial_top_and_bottom_base(self) -> None:
