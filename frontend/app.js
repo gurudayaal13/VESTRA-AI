@@ -1,6 +1,7 @@
 const app = document.querySelector('#app');
 const nav = document.querySelector('.nav-links');
 const menuToggle = document.querySelector('.menu-toggle');
+const initialLoader = document.querySelector('#initial-loader');
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png'];
 const API_ORIGIN = window.VESTRA_API_ORIGIN || (location.port === '8001' ? 'http://127.0.0.1:8000' : '');
@@ -25,6 +26,44 @@ function apiErrorMessage(data, fallback) {
   if (data?.detail?.message) return data.detail.message;
   if (Array.isArray(data?.detail)) return data.detail.map(error => error.msg || 'Invalid request').join(' ');
   return data?.message || fallback;
+}
+
+function beginButtonLoading(button, label) {
+  if (!button || button.dataset.loading === 'true') return () => {};
+  const previousText = button.textContent;
+  const previousDisabled = button.disabled;
+  button.dataset.loading = 'true';
+  button.disabled = true;
+  button.setAttribute('aria-busy', 'true');
+  button.textContent = label;
+  return () => {
+    delete button.dataset.loading;
+    button.disabled = previousDisabled;
+    button.removeAttribute('aria-busy');
+    button.textContent = previousText;
+  };
+}
+
+function beginFormSubmission(form, label) {
+  if (form.dataset.submitting === 'true') return null;
+  const button = form.querySelector('button[type="submit"]');
+  if (!button) return null;
+  form.dataset.submitting = 'true';
+  const restoreButton = beginButtonLoading(button, label);
+  return () => {
+    delete form.dataset.submitting;
+    restoreButton();
+  };
+}
+
+async function runWithButtonLoading(button, label, action) {
+  if (button.dataset.loading === 'true') return;
+  const restoreButton = beginButtonLoading(button, label);
+  try {
+    await action();
+  } finally {
+    restoreButton();
+  }
 }
 
 const views = {
@@ -109,13 +148,18 @@ function tryOnView() {
         <span class="result-figure"><i></i><b></b></span>
         <small>RESULT PREVIEW</small>
       </div>
+      <div class="try-on-processing hidden" id="try-on-processing" role="status" aria-live="polite">
+        <span class="try-on-progress-ring" aria-hidden="true"></span>
+        <strong>CREATING YOUR VIRTUAL LOOK...</strong>
+        <span>Processing with the virtual try-on provider. This may take a moment.</span>
+      </div>
       <img id="try-on-result-image" class="result-image hidden" alt="Virtual try-on result" />
     </div>
   </section>`;
 }
 
 function stylistView() {
-  return `<section class="workspace stylist-page"><span class="eyebrow">03 / Rule-based stylist studio</span><h1>A point of view,<br /><em>made personal.</em></h1><p>Choose a direction and VESTRA will compose looks from the pieces already in your Digital Wardrobe. No invented inventory, no pretend AI — just considered rules and your actual archive.</p><form class="stylist-form" id="stylist-form"><div class="stylist-controls"><label>Occasion<select name="occasion"><option value="everyday">Everyday</option><option value="work">Work</option><option value="evening">Evening</option><option value="weekend">Weekend</option><option value="travel">Travel</option></select></label><label>Style preference<select name="style_preference"><option value="minimal">Minimal</option><option value="classic">Classic</option><option value="relaxed">Relaxed</option><option value="statement">Statement</option><option value="romantic">Romantic</option></select></label><label>Colour preference<select name="colour_preference"><option value="any">Any palette</option><option value="neutral">Neutrals</option><option value="monochrome">Monochrome</option><option value="warm">Warm tones</option><option value="cool">Cool tones</option><option value="contrast">Contrast</option></select></label></div><div class="try-on-actions"><button class="button" type="submit">Compose looks ↗</button><button class="button button-secondary" id="regenerate-stylist" type="button">Regenerate ↻</button><span class="status" id="stylist-status" role="status">Select a direction to begin.</span></div></form><section class="recommendation-area" id="stylist-results"><div class="section-head"><h2>Considered<br /><em>combinations.</em></h2><p id="stylist-results-message">Your recommendations will be built from the archive.</p></div><div class="outfit-grid" id="outfit-list"></div></section><section class="favorites-area"><div class="section-head"><h2>Saved<br /><em>favourites.</em></h2><p>Keep the combinations you want to return to.</p></div><div class="outfit-grid" id="favorite-list"><p class="status">Loading favourites…</p></div></section></section>`;
+  return `<section class="workspace stylist-page"><span class="eyebrow">03 / Rule-based stylist studio</span><h1>A point of view,<br /><em>made personal.</em></h1><p>Choose a direction and VESTRA will compose looks from the pieces already in your Digital Wardrobe. No invented inventory, no pretend AI — just considered rules and your actual archive.</p><form class="stylist-form" id="stylist-form"><div class="stylist-controls"><label>Occasion<select name="occasion"><option value="everyday">Everyday</option><option value="work">Work</option><option value="evening">Evening</option><option value="weekend">Weekend</option><option value="travel">Travel</option></select></label><label>Style preference<select name="style_preference"><option value="minimal">Minimal</option><option value="classic">Classic</option><option value="relaxed">Relaxed</option><option value="statement">Statement</option><option value="romantic">Romantic</option></select></label><label>Colour preference<select name="colour_preference"><option value="any">Any palette</option><option value="neutral">Neutrals</option><option value="monochrome">Monochrome</option><option value="warm">Warm tones</option><option value="cool">Cool tones</option><option value="contrast">Contrast</option></select></label></div><div class="try-on-actions"><button class="button" type="submit">Compose looks ↗</button><button class="button button-secondary" id="regenerate-stylist" type="button">Regenerate ↻</button><span class="status" id="stylist-status" role="status">Select a direction to begin.</span></div></form><section class="recommendation-area" id="stylist-results"><div class="stylist-loading hidden" id="stylist-loading" role="status"><span class="stylist-sparkle" aria-hidden="true">✳</span><span id="stylist-loading-message"></span></div><div class="section-head"><h2>Considered<br /><em>combinations.</em></h2><p id="stylist-results-message">Your recommendations will be built from the archive.</p></div><div class="outfit-grid" id="outfit-list"></div></section><section class="favorites-area"><div class="section-head"><h2>Saved<br /><em>favourites.</em></h2><p>Keep the combinations you want to return to.</p></div><div class="outfit-grid" id="favorite-list"><p class="status">Loading favourites…</p></div></section></section>`;
 }
 
 function workspace(label, title, description, status, action) {
@@ -127,6 +171,12 @@ function currentRoute() { return location.hash.replace('#', '') || 'home'; }
 function render() {
   const route = currentRoute();
   app.innerHTML = (views[route] || views.home)();
+  app.querySelector(':scope > section')?.classList.add('page-enter');
+  if (initialLoader && !initialLoader.classList.contains('is-leaving')) {
+    initialLoader.classList.add('is-leaving');
+    initialLoader.setAttribute('aria-hidden', 'true');
+    initialLoader.addEventListener('animationend', () => initialLoader.remove(), { once: true });
+  }
   nav.classList.remove('open');
   menuToggle.setAttribute('aria-expanded', 'false');
   nav.querySelectorAll('a').forEach(link => {
@@ -148,11 +198,29 @@ function setupStylist() {
 async function requestRecommendations(event) {
   event.preventDefault();
   const form = event.currentTarget;
+  const restoreButtons = beginFormSubmission(form, 'Composing looks…');
+  if (!restoreButtons) return;
+  const regenerate = document.querySelector('#regenerate-stylist');
+  const restoreRegenerate = beginButtonLoading(regenerate, 'Composing…');
   const status = document.querySelector('#stylist-status');
   const message = document.querySelector('#stylist-results-message');
   const list = document.querySelector('#outfit-list');
-  status.textContent = 'Reading your wardrobe…';
+  const loading = document.querySelector('#stylist-loading');
+  const loadingMessage = document.querySelector('#stylist-loading-message');
+  const loadingMessages = [
+    'Reading your selected direction…',
+    'Matching pieces from your wardrobe…',
+    'Composing considered combinations…',
+  ];
+  let messageIndex = 0;
+  loadingMessage.textContent = loadingMessages[messageIndex];
+  loading.classList.remove('hidden');
+  status.textContent = 'Composing recommendations from your archive…';
   list.innerHTML = '';
+  const messageTimer = window.setInterval(() => {
+    messageIndex = (messageIndex + 1) % loadingMessages.length;
+    loadingMessage.textContent = loadingMessages[messageIndex];
+  }, 1800);
   try {
     const response = await apiFetch('/api/stylist/recommendations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.fromEntries(new FormData(form))) });
     const data = await response.json();
@@ -162,6 +230,12 @@ async function requestRecommendations(event) {
     renderRecommendations(stylistRecommendations);
     status.textContent = stylistRecommendations.length ? 'Looks composed from your archive.' : 'Your archive needs a few more pieces.';
   } catch (error) { status.textContent = error.message || 'The stylist is unavailable. Please try again.'; message.textContent = 'We could not read your wardrobe right now.'; }
+  finally {
+    window.clearInterval(messageTimer);
+    loading.classList.add('hidden');
+    restoreButtons();
+    restoreRegenerate();
+  }
 }
 
 function legacyRenderRecommendations(recommendations) {
@@ -175,15 +249,20 @@ async function saveFavorite(index, button) {
   const recommendation = stylistRecommendations[index];
   const form = document.querySelector('#stylist-form');
   const preferences = Object.fromEntries(new FormData(form));
-  button.disabled = true;
-  button.textContent = 'Saving…';
+  const restoreButton = beginButtonLoading(button, 'Saving…');
   try {
     const response = await apiFetch('/api/stylist/favorites', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...preferences, item_ids: recommendation.item_ids }) });
     const data = await response.json();
     if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not save this look.'));
     button.textContent = 'Saved favourite ✓';
+    button.removeAttribute('aria-busy');
     await loadFavorites();
-  } catch (error) { button.disabled = false; button.textContent = error.message || 'Save favourite ♡'; }
+  } catch (error) { restoreButton(); button.textContent = error.message || 'Save favourite ♡'; }
+  if (button.textContent === 'Saved favourite ✓') {
+    restoreButton();
+    button.disabled = true;
+    button.textContent = 'Saved favourite ✓';
+  }
 }
 
 async function loadFavorites() {
@@ -209,7 +288,7 @@ function setupTryOn() {
   const submit = document.querySelector('#try-on-submit');
   const status = document.querySelector('#try-on-status');
   const fields = [document.querySelector('#person-image'), document.querySelector('#garment-image')];
-  const updateButton = () => { submit.disabled = !fields.every(field => field.files[0]) || !consent.checked; };
+  const updateButton = () => { submit.disabled = form.dataset.submitting === 'true' || !fields.every(field => field.files[0]) || !consent.checked; };
   fields.forEach(field => field.addEventListener('change', () => { showPreview(field); updateButton(); }));
   consent.addEventListener('change', updateButton);
   form.addEventListener('submit', async (event) => {
@@ -257,11 +336,15 @@ async function submitTryOn(form, submit, status) {
   const resultMessage = document.querySelector('#try-on-result-message');
   const resultImage = document.querySelector('#try-on-result-image');
   const resultPlaceholder = document.querySelector('#try-on-result-placeholder');
+  const processing = document.querySelector('#try-on-processing');
+  if (form.dataset.submitting === 'true') return;
+  form.dataset.submitting = 'true';
   submit.disabled = true;
-  submit.textContent = 'Preparing your look…';
-  status.textContent = 'Checking your images securely…';
-  result.classList.add('hidden');
-  resultPlaceholder.classList.remove('hidden');
+  submit.textContent = 'Creating your look…';
+  status.textContent = 'Creating your virtual look with the provider…';
+  result.classList.remove('hidden');
+  resultPlaceholder.classList.add('hidden');
+  processing.classList.remove('hidden');
   resultImage.classList.add('hidden');
   resultImage.removeAttribute('src');
   try {
@@ -269,20 +352,31 @@ async function submitTryOn(form, submit, status) {
     const data = await response.json();
     if (!response.ok) throw new Error(apiErrorMessage(data, 'The try-on service could not process this request.'));
     if (typeof data.result_url !== 'string' || !data.result_url.trim()) throw new Error('The try-on service did not return a result image.');
+    await new Promise((resolve, reject) => {
+      resultImage.onload = resolve;
+      resultImage.onerror = () => reject(new Error('The virtual try-on result could not be loaded. Please try again.'));
+      resultImage.src = data.result_url;
+    });
     resultMessage.textContent = 'Your virtual try-on is ready.';
-    resultImage.src = data.result_url;
+    processing.classList.add('hidden');
     resultImage.classList.remove('hidden');
-    resultPlaceholder.classList.add('hidden');
     result.classList.remove('hidden');
     status.textContent = 'Try-on complete.';
   } catch (error) {
+    processing.classList.add('hidden');
     resultImage.classList.add('hidden');
     resultImage.removeAttribute('src');
-    resultMessage.textContent = error.message || 'Something went wrong. Please try again.';
     resultPlaceholder.classList.remove('hidden');
+    resultMessage.textContent = error.message || 'Something went wrong. Please try again.';
     result.classList.remove('hidden');
     status.textContent = 'We could not complete the try-on.';
-  } finally { submit.disabled = false; submit.textContent = 'Try on garment ↗'; }
+  } finally {
+    resultImage.onload = null;
+    resultImage.onerror = null;
+    delete form.dataset.submitting;
+    submit.disabled = ![...form.querySelectorAll('input[type="file"]')].every(field => field.files[0]) || !form.querySelector('#try-on-consent').checked;
+    submit.textContent = 'Try on garment ↗';
+  }
 }
 
 async function legacyLoadWardrobe() {
@@ -343,15 +437,15 @@ function renderWardrobe() {
     ? filtered.map(item => `<article class="wardrobe-item">${renderWardrobeImage(item)}<strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.category)} / ${escapeHtml(item.color)}</span><div class="wardrobe-item-actions"><button class="edit-wardrobe" data-id="${item.id}" type="button">Edit</button><button class="delete-wardrobe" data-id="${item.id}" type="button">Delete</button></div></article>`).join('')
     : `<div class="empty-wardrobe"><h3>${wardrobeItems.length ? 'No pieces match.' : 'Your archive is waiting for its first piece.'}</h3><p>${wardrobeItems.length ? 'Try another search or category.' : 'Add a garment above to begin.'}</p></div>`;
   list.querySelectorAll('.edit-wardrobe').forEach(button => button.addEventListener('click', () => startWardrobeEdit(Number(button.dataset.id))));
-  list.querySelectorAll('.delete-wardrobe').forEach(button => button.addEventListener('click', () => deleteWardrobeItem(Number(button.dataset.id))));
+  list.querySelectorAll('.delete-wardrobe').forEach(button => button.addEventListener('click', () => deleteWardrobeItem(Number(button.dataset.id), button)));
 }
 
 async function loadWardrobe() { const status = document.querySelector('#wardrobe-status'); try { const response = await apiFetch('/api/wardrobe'); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not load your archive.'); wardrobeItems = data.items; renderWardrobe(); status.textContent = `${wardrobeItems.length} piece${wardrobeItems.length === 1 ? '' : 's'} in your archive`; } catch (error) { document.querySelector('#wardrobe-list').innerHTML = ''; status.textContent = error.message || 'Archive unavailable'; } }
-async function addWardrobeItem(event) { event.preventDefault(); const form = event.currentTarget; const status = document.querySelector('#wardrobe-status'); const payload = Object.fromEntries(new FormData(form)); status.textContent = 'Saving...'; try { const response = await apiFetch('/api/wardrobe', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this piece.'); form.reset(); status.textContent = 'Piece added.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not save this piece.'; } }
+async function addWardrobeItem(event) { event.preventDefault(); const form = event.currentTarget; const restoreButton = beginFormSubmission(form, 'Saving piece…'); if (!restoreButton) return; const status = document.querySelector('#wardrobe-status'); const payload = Object.fromEntries(new FormData(form)); status.textContent = 'Saving...'; try { const response = await apiFetch('/api/wardrobe', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this piece.'); form.reset(); status.textContent = 'Piece added.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not save this piece.'; } finally { restoreButton(); } }
 function startWardrobeEdit(itemId) { const item = wardrobeItems.find(entry => entry.id === itemId); if (!item) return; const form = document.querySelector('#wardrobe-edit-form'); form.dataset.itemId = String(itemId); form.elements.name.value = item.name; form.elements.category.value = item.category; form.elements.color.value = item.color; form.elements.image_url.value = item.image_url || ''; form.classList.remove('hidden'); form.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 function cancelWardrobeEdit() { document.querySelector('#wardrobe-edit-form').classList.add('hidden'); }
-async function saveWardrobeEdit(event) { event.preventDefault(); const form = event.currentTarget; const status = document.querySelector('#wardrobe-status'); const payload = Object.fromEntries(new FormData(form)); status.textContent = 'Saving changes...'; try { const response = await apiFetch(`/api/wardrobe/${form.dataset.itemId}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not update this piece.'); cancelWardrobeEdit(); status.textContent = 'Changes saved.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not update this piece.'; } }
-async function deleteWardrobeItem(itemId) { const item = wardrobeItems.find(entry => entry.id === itemId); if (!item || !window.confirm(`Delete "${item.name}" from your wardrobe?`)) return; const status = document.querySelector('#wardrobe-status'); status.textContent = 'Removing...'; try { const response = await apiFetch(`/api/wardrobe/${itemId}`, { method:'DELETE' }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not delete this piece.'); status.textContent = 'Piece removed.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not delete this piece.'; } }
+async function saveWardrobeEdit(event) { event.preventDefault(); const form = event.currentTarget; const restoreButton = beginFormSubmission(form, 'Saving changes…'); if (!restoreButton) return; const status = document.querySelector('#wardrobe-status'); const payload = Object.fromEntries(new FormData(form)); status.textContent = 'Saving changes...'; try { const response = await apiFetch(`/api/wardrobe/${form.dataset.itemId}`, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not update this piece.'); cancelWardrobeEdit(); status.textContent = 'Changes saved.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not update this piece.'; } finally { restoreButton(); } }
+async function deleteWardrobeItem(itemId, button) { const item = wardrobeItems.find(entry => entry.id === itemId); if (!item || !window.confirm(`Delete "${item.name}" from your wardrobe?`)) return; if (button.dataset.loading === 'true') return; const restoreButton = beginButtonLoading(button, 'Removing…'); const status = document.querySelector('#wardrobe-status'); status.textContent = 'Removing...'; try { const response = await apiFetch(`/api/wardrobe/${itemId}`, { method:'DELETE' }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not delete this piece.'); status.textContent = 'Piece removed.'; await loadWardrobe(); } catch (error) { status.textContent = error.message || 'Could not delete this piece.'; } finally { restoreButton(); } }
 
 function composerView() {
   return `<section class="workspace composer-page"><span class="eyebrow">05 / Outfit composer</span><h1>Make it<br /><em>yours.</em></h1><p>Compose a complete look from the garments already in your archive. Every selection is a real wardrobe item.</p><div class="composer-layout"><div class="composer-builder"><div class="section-head"><h2>Build<br /><em>your look.</em></h2><p id="composer-status">Loading your wardrobe…</p></div><div id="composer-preferences" class="composer-preferences hidden" aria-live="polite"></div><div id="composer-slots" class="composer-slots"></div><div class="composer-actions"><button class="button" id="composer-reset" type="button">Reset outfit</button><button class="button button-secondary" id="composer-try-on" type="button">Try This Outfit ↗</button></div><form id="composer-save-form" class="composer-save-form"><input name="name" placeholder="Name this outfit" maxlength="100" required /><button class="button" type="submit">Save outfit</button></form></div><aside class="composer-preview"><span class="eyebrow">Live preview</span><div id="composer-preview" class="preview-stack"></div></aside></div><section class="saved-outfits"><div class="section-head"><h2>Saved<br /><em>outfits.</em></h2><p>Return to the looks you have composed.</p></div><div id="saved-outfits-list" class="outfit-grid"><p class="status">Loading saved outfits…</p></div></section></section>`;
@@ -420,7 +514,7 @@ function renderComposerPreview() { const preview = document.querySelector('#comp
 
 function resetComposer() { composerEditingId = null; composerSlots = { top: null, bottom: null, dress: null, outerwear: null, footwear: null, accessory: null }; document.querySelector('#composer-save-form').reset(); renderComposer(); document.querySelector('#composer-status').textContent = 'Outfit reset.'; }
 
-async function saveComposerOutfit(event) { event.preventDefault(); const status = document.querySelector('#composer-status'); if (!composerComplete()) { status.textContent = 'Choose a dress, or a top and a bottom, before saving.'; return; } const form = event.currentTarget; const payload = { name: form.elements.name.value, ...composerSlotIds() }; const method = composerEditingId ? 'PUT' : 'POST'; const path = composerEditingId ? `/api/outfits/${composerEditingId}` : '/api/outfits'; status.textContent = 'Saving outfit…'; try { const response = await apiFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this outfit.'); composerEditingId = data.outfit.id; status.textContent = 'Outfit saved.'; await loadSavedOutfits(); } catch (error) { status.textContent = error.message || 'Could not save this outfit.'; } }
+async function saveComposerOutfit(event) { event.preventDefault(); const status = document.querySelector('#composer-status'); if (!composerComplete()) { status.textContent = 'Choose a dress, or a top and a bottom, before saving.'; return; } const form = event.currentTarget; const restoreButton = beginFormSubmission(form, 'Saving outfit…'); if (!restoreButton) return; const payload = { name: form.elements.name.value, ...composerSlotIds() }; const method = composerEditingId ? 'PUT' : 'POST'; const path = composerEditingId ? `/api/outfits/${composerEditingId}` : '/api/outfits'; status.textContent = 'Saving outfit…'; try { const response = await apiFetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || 'Could not save this outfit.'); composerEditingId = data.outfit.id; status.textContent = 'Outfit saved.'; await loadSavedOutfits(); } catch (error) { status.textContent = error.message || 'Could not save this outfit.'; } finally { restoreButton(); } }
 
 function renderSavedOutfit(outfit) { const items = composerSlotDefinitions.map(([slot, label]) => outfit.slots[slot]?.item ? `<div class="saved-outfit-item"><span>${label}</span><strong>${escapeHtml(outfit.slots[slot].item.name)}</strong></div>` : `<div class="saved-outfit-item missing"><span>${label}</span><strong>${outfit.slots[slot]?.item_id ? 'Garment removed' : 'Not selected'}</strong></div>`).join(''); return `<article class="outfit-card saved-card"><div class="outfit-card-top"><span class="card-number">SAVED OUTFIT</span></div><h3>${escapeHtml(outfit.name)}</h3><div class="saved-outfit-items">${items}</div><div class="saved-outfit-actions"><button class="load-composer-outfit" data-id="${outfit.id}" type="button">Edit outfit</button><button class="try-on-composer-outfit" data-id="${outfit.id}" type="button">Try This Outfit</button><button class="delete-composer-outfit" data-id="${outfit.id}" type="button">Delete</button></div></article>`; }
 async function loadSavedOutfits(composerRoot = document.querySelector('.composer-page')) {
@@ -439,13 +533,13 @@ async function loadSavedOutfits(composerRoot = document.querySelector('.composer
       : '<p class="status">No saved outfits yet.</p>';
 
     list.querySelectorAll('.load-composer-outfit').forEach(button => {
-      button.addEventListener('click', () => loadComposerOutfit(Number(button.dataset.id)));
+      button.addEventListener('click', () => runWithButtonLoading(button, 'Loading…', () => loadComposerOutfit(Number(button.dataset.id))));
     });
     list.querySelectorAll('.try-on-composer-outfit').forEach(button => {
-      button.addEventListener('click', () => transferSavedOutfit(Number(button.dataset.id)));
+      button.addEventListener('click', () => runWithButtonLoading(button, 'Preparing…', () => transferSavedOutfit(Number(button.dataset.id))));
     });
     list.querySelectorAll('.delete-composer-outfit').forEach(button => {
-      button.addEventListener('click', () => deleteComposerOutfit(Number(button.dataset.id)));
+      button.addEventListener('click', () => runWithButtonLoading(button, 'Deleting…', () => deleteComposerOutfit(Number(button.dataset.id))));
     });
   } catch (error) {
     if (composerRoot.isConnected) {
@@ -509,7 +603,7 @@ async function deleteComposerOutfit(outfitId) {
   }
 }
 
-async function transferSavedOutfit(outfitId) { const status = document.querySelector('#composer-status'); status.textContent = 'Loading the saved outfit…'; try { const response = await apiFetch(`/api/outfits/${outfitId}`); const data = await response.json(); if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not load that saved outfit.')); const outfit = data.outfit; const items = composerSlotDefinitions.map(([slot, label]) => ({ slot, label, record: outfit.slots[slot] })).filter(entry => entry.record?.item).map(entry => ({ id: entry.record.item.id, slot: entry.slot, category: entry.record.item.category, name: entry.record.item.name, color: entry.record.item.color, image_url: entry.record.item.image_url || null })); const missing = composerSlotDefinitions.filter(([slot]) => outfit.slots[slot]?.item_id && !outfit.slots[slot]?.item).map(([, label]) => label.toLowerCase()); const hasBase = Boolean(outfit.slots.dress?.item || (outfit.slots.top?.item && outfit.slots.bottom?.item)); if (!hasBase || missing.length) { status.textContent = missing.length ? `This saved outfit contains removed ${missing.join(', ')}. Reopen it in Composer and replace them first.` : 'This saved outfit is incomplete. Add a dress or a top and bottom in Composer before trying it on.'; return; } sessionStorage.setItem('vestra-tryon-outfit', JSON.stringify({ id: outfit.id, name: outfit.name, items, selected_garment_id: null })); location.hash = '#try-on'; } catch (error) { status.textContent = error.message || 'Could not prepare this saved outfit for Try-On.'; } }
+async function transferSavedOutfit(outfitId) { const status = document.querySelector('#composer-status'); status.textContent = 'Loading the saved outfit…'; try { const response = await apiFetch(`/api/outfits/${outfitId}`); const data = await response.json(); if (!response.ok) throw new Error(apiErrorMessage(data, 'Could not load that saved outfit.')); const outfit = data.outfit; const items = composerSlotDefinitions.map(([slot, label]) => ({ slot, label, record: outfit.slots[slot] })).filter(entry => entry.record?.item).map(entry => ({ id: entry.record.item.id, slot: entry.slot, category: entry.record.item.category, name: entry.record.item.name, color: entry.record.item.color, image_url: entry.record.item.image_url || null })); const missing = composerSlotDefinitions.filter(([slot]) => outfit.slots[slot]?.item_id && !outfit.slots[slot]?.item).map(([, label]) => label.toLowerCase()); const hasBase = Boolean(outfit.slots.dress?.item || (outfit.slots.top?.item && outfit.slots.bottom?.item)); if (!hasBase || missing.length) { status.textContent = missing.length ? `This saved outfit contains removed ${missing.join(', ')}. Reopen it in Composer and replace them first.` : 'This saved outfit is incomplete. Add a dress or a top and a bottom in Composer before trying it on.'; return; } sessionStorage.setItem('vestra-tryon-outfit', JSON.stringify({ id: outfit.id, name: outfit.name, items, selected_garment_id: null })); location.hash = '#try-on'; } catch (error) { status.textContent = error.message || 'Could not prepare this saved outfit for Try-On.'; } }
 function sendComposerToTryOn() { if (!composerComplete()) { document.querySelector('#composer-status').textContent = 'Choose a dress, or a top and a bottom, before trying this outfit on.'; return; } const items = Object.entries(composerSlots).filter(([, item]) => item).map(([slot, item]) => ({ id: item.id, slot, category: item.category, name: item.name, color: item.color, image_url: item.image_url || null })); sessionStorage.setItem('vestra-tryon-outfit', JSON.stringify({ name: document.querySelector('#composer-save-form').elements.name.value.trim() || 'Composed outfit', items, selected_garment_id: null })); location.hash = '#try-on'; }
 
 function renderRecommendations(recommendations) { const list = document.querySelector('#outfit-list'); if (!recommendations.length) { legacyRenderRecommendations(recommendations); return; } list.innerHTML = recommendations.map((recommendation, index) => `<article class="outfit-card"><div class="outfit-card-top"><span class="card-number">LOOK ${String(index + 1).padStart(2, '0')}</span><span class="outfit-score">RULE SCORE ${recommendation.score}</span></div><h3>${escapeHtml(recommendation.title)}</h3><div class="outfit-items">${recommendation.items.map(renderOutfitItem).join('')}</div><p class="outfit-explanation"><span>WHY IT WORKS</span>${escapeHtml(recommendation.explanation)}</p><div class="recommendation-actions"><button class="save-outfit" data-recommendation-index="${index}" type="button">Save favourite ♡</button><button class="compose-recommendation" data-recommendation-index="${index}" type="button">Open in Composer</button></div></article>`).join(''); list.querySelectorAll('.save-outfit').forEach(button => button.addEventListener('click', () => saveFavorite(Number(button.dataset.recommendationIndex), button))); list.querySelectorAll('.compose-recommendation').forEach(button => button.addEventListener('click', () => { const form = document.querySelector('#stylist-form'); sessionStorage.setItem('vestra-composer-recommendation', JSON.stringify({ item_ids: recommendations[Number(button.dataset.recommendationIndex)].item_ids, preferences: Object.fromEntries(new FormData(form)) })); location.hash = '#composer'; })); }
