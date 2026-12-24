@@ -1,7 +1,8 @@
 import { createAuthClient } from '@neon/auth';
 
-const NEON_AUTH_URL = import.meta.env.VITE_NEON_AUTH_URL || '';
-const authClient = NEON_AUTH_URL ? createAuthClient(NEON_AUTH_URL) : null;
+// Reverse-proxy Managed Better Auth through the VESTRA origin so its
+// HttpOnly session cookie remains first-party in the browser.
+const authClient = createAuthClient(`${window.location.origin}/api/auth`);
 
 const app = document.querySelector('#app');
 const nav = document.querySelector('.nav-links');
@@ -119,7 +120,7 @@ function accountView() {
     return `<section class="workspace account-page"><span class="eyebrow">YOUR VESTRA PROFILE</span><h1>Your style,<br /><em>your space.</em></h1><p>Your wardrobe, saved looks and favourites are linked to this account and can be opened from your other devices.</p><div class="workspace-panel account-panel"><span class="eyebrow">SIGNED IN</span><h3>${escapeHtml(currentUser.name || 'VESTRA member')}</h3><p>${escapeHtml(currentUser.email || '')}</p><button class="button button-secondary" id="sign-out-button" type="button">Sign out</button></div></section>`;
   }
   const signingUp = authMode === 'signup';
-  return `<section class="workspace account-page"><span class="eyebrow">YOUR PERSONAL STYLE ACCOUNT</span><h1>Make it<br /><em>personal.</em></h1><p>Sign in to keep your wardrobe, outfits and favourites private and available across your devices.</p><div class="workspace-panel account-panel"><div class="account-tabs"><button type="button" class="account-tab ${!signingUp ? 'active' : ''}" data-auth-mode="signin">Sign in</button><button type="button" class="account-tab ${signingUp ? 'active' : ''}" data-auth-mode="signup">Create account</button></div><form id="account-form" class="account-form">${signingUp ? '<label>Your name<input name="name" type="text" maxlength="80" autocomplete="name" required /></label>' : ''}<label>Email address<input name="email" type="email" maxlength="254" autocomplete="email" required /></label><label>Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="${signingUp ? 'new-password' : 'current-password'}" required /></label><button class="button" type="submit">${signingUp ? 'Create account ↗' : 'Sign in ↗'}</button><p class="status" id="account-status" role="status">${NEON_AUTH_URL ? 'Your account is protected by VESTRA and Neon Auth.' : 'Account sign-in is not configured on this preview yet.'}</p></form></div></section>`;
+  return `<section class="workspace account-page"><span class="eyebrow">YOUR PERSONAL STYLE ACCOUNT</span><h1>Make it<br /><em>personal.</em></h1><p>Sign in to keep your wardrobe, outfits and favourites private and available across your devices.</p><div class="workspace-panel account-panel"><div class="account-tabs"><button type="button" class="account-tab ${!signingUp ? 'active' : ''}" data-auth-mode="signin">Sign in</button><button type="button" class="account-tab ${signingUp ? 'active' : ''}" data-auth-mode="signup">Create account</button></div><form id="account-form" class="account-form">${signingUp ? '<label>Your name<input name="name" type="text" maxlength="80" autocomplete="name" required /></label>' : ''}<label>Email address<input name="email" type="email" maxlength="254" autocomplete="email" required /></label><label>Password<input name="password" type="password" minlength="8" maxlength="128" autocomplete="${signingUp ? 'new-password' : 'current-password'}" required /></label><button class="button" type="submit">${signingUp ? 'Create account ↗' : 'Sign in ↗'}</button><p class="status" id="account-status" role="status">Secure sign-in keeps your wardrobe private across devices.</p></form></div></section>`;
 }
 
 const protectedRoutes = new Set(['try-on', 'wardrobe', 'stylist', 'composer']);
