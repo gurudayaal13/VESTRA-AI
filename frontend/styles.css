@@ -968,3 +968,23 @@ button[aria-busy="true"] { cursor: progress; }
   }
   .initial-loader { display: none; }
 }
+
+
+/* Account access and private wardrobe controls */
+.header-actions { align-items: center; display: flex; gap: 16px; }
+.account-link { color: var(--metadata-text); font-size: 12px; font-weight: 700; white-space: nowrap; }
+.account-link:hover { color: var(--text); }
+.account-panel { max-width: 560px; margin-top: 32px; }
+.account-tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--line); margin-bottom: 24px; }
+.account-tab { background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--muted); cursor: pointer; padding: 12px 18px; }
+.account-tab.active { border-color: var(--gold); color: var(--text); }
+.account-form { display: grid; gap: 16px; }
+.account-form label { color: var(--muted); display: grid; font-size: 12px; gap: 8px; }
+.account-form input { background: var(--surface-raised); border: 1px solid var(--line); border-radius: 8px; color: var(--text); min-height: 46px; padding: 10px 12px; width: 100%; }
+.account-form .button { justify-self: start; margin-top: 8px; }
+.account-form .status { line-height: 1.6; margin: 0; }
+.account-panel h3 { font-size: 25px; margin: 14px 0 4px; }
+@media (max-width: 780px) {
+  .header-actions { gap: 10px; }
+  .header-actions .header-cta { display: none; }
+}
