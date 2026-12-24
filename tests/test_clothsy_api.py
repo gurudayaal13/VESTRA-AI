@@ -103,6 +103,45 @@ class ClothsyApiTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"]["code"], "CLOTHSY_NOT_CONFIGURED")
         self.assertNotIn("test-key", response.text)
 
+    def test_same_origin_browser_request_uses_server_side_token(self) -> None:
+        browser_client = TestClient(
+            app,
+            base_url="https://vestra.example",
+            client=("203.0.113.10", 50000),
+        )
+        service = FailingClothsyService(ClothsyNotConfiguredError())
+        try:
+            with patch.dict("os.environ", {"VESTRA_TRYON_TOKEN": "unit-test-token"}):
+                with patch("backend.main.ClothsyService", return_value=service):
+                    response = self.post_try_on(
+                        browser_client,
+                        {"Origin": "https://vestra.example"},
+                    )
+        finally:
+            browser_client.close()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json()["detail"]["code"], "CLOTHSY_NOT_CONFIGURED")
+        self.assertNotIn("unit-test-token", response.text)
+
+    def test_cross_origin_browser_request_still_requires_bearer_token(self) -> None:
+        browser_client = TestClient(
+            app,
+            base_url="https://vestra.example",
+            client=("203.0.113.10", 50000),
+        )
+        try:
+            with patch.dict("os.environ", {"VESTRA_TRYON_TOKEN": "unit-test-token"}):
+                response = self.post_try_on(
+                    browser_client,
+                    {"Origin": "https://attacker.example"},
+                )
+        finally:
+            browser_client.close()
+
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["detail"]["code"], "TRYON_UNAUTHORIZED")
+
     def test_remote_try_on_requires_a_configured_bearer_token(self) -> None:
         remote_client = TestClient(
             app,
