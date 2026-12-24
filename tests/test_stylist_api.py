@@ -29,7 +29,7 @@ class StylistApiTests(unittest.TestCase):
         payload = response.json()
         self.assertTrue(payload["recommendations"])
         self.assertEqual(payload["recommendations"][0]["item_ids"], [1, 2])
-        list_items.assert_called_once_with()
+        list_items.assert_called_once_with(owner_id="test-user")
 
     @patch("backend.main.list_wardrobe_items", return_value=[])
     def test_empty_wardrobe_returns_helpful_message(self, list_items) -> None:
@@ -88,6 +88,7 @@ class StylistApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["favorite"]["item_ids"], [7])
         create_favorite.assert_called_once()
+        self.assertEqual(create_favorite.call_args.kwargs["owner_id"], "test-user")
 
 
 if __name__ == "__main__":
